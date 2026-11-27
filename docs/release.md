@@ -11,6 +11,8 @@
 - `SHA256SUMS`
 - `tui-plist-editor.rb`
 
+Оба архива содержат бинарник и `LICENSE`. Формула объявляет `license "MIT"`.
+
 Для первого выпуска подключите checkout к репозиторию Forgejo с включёнными Actions. Runner должен поддерживать `ubuntu-latest` и контейнеры. Job публикации использует встроенный `GITHUB_TOKEN` с правами записи Release в этот репозиторий. Отдельный токен tap не нужен. Если загрузка не завершилась, проверьте черновик по ID из CI, прежде чем повторить выпуск.
 
 ## Tap
@@ -27,5 +29,5 @@ brew install eremezov/taps/tui-plist-editor
 Проверка локальной упаковки без публикации:
 
 ```sh
-python3 -B scripts/release.py build v0.1.0 https://git.eremezov.ru/e.remezov/tui-plist-editor /tmp/tui-plist-editor-release
+python3 -B scripts/release.py build v0.1.0 https://git.eremezov.ru/e.remezov/TUI-Plist_editor /tmp/tui-plist-editor-release
 ```

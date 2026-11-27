@@ -44,13 +44,16 @@ def archive_name(tag, arch):
 
 def write_archive(binary, output):
     # Не переносим время, имена пользователей и расширенные атрибуты с машины сборки.
-    entry = tarfile.TarInfo(NAME)
-    entry.mode = 0o755
-    entry.size = binary.stat().st_size
-    with binary.open("rb") as src, output.open("wb") as dst:
+    files = ((binary, NAME, 0o755), (ROOT / "LICENSE", "LICENSE", 0o644))
+    with output.open("wb") as dst:
         with gzip.GzipFile(filename="", fileobj=dst, mode="wb", mtime=0) as compressed:
             with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-                tar.addfile(entry, src)
+                for path, name, mode in files:
+                    entry = tarfile.TarInfo(name)
+                    entry.mode = mode
+                    with path.open("rb") as src:
+                        entry.size = os.fstat(src.fileno()).st_size
+                        tar.addfile(entry, src)
 
 
 def checksums(output, tag):
@@ -71,6 +74,7 @@ def formula(repo_url, tag, digests):
   desc "Create and manage launchd jobs in a terminal UI"
   homepage "{repo_url}"
   version "{tag[1:]}"
+  license "MIT"
 
   on_arm do
     url "{downloads}/{archive_name(tag, 'arm64')}"

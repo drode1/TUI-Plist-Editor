@@ -4,8 +4,18 @@
 
 Установка через [Homebrew tap](docs/release.md#tap). Затем запустите `tui-plist-editor` без `sudo`.
 
+Локальный запуск до первого релиза: из корня репозитория на macOS с Go 1.25.8 или новее выполните без `sudo`:
+
+```sh
+go run -mod=readonly ./cmd/tui-plist-editor
+```
+
+Команда собирает и запускает TUI без установки приложения.
+
 - [Клавиши и сценарии TUI](docs/tui.md)
 - [Папки, формат YAML и расписание](docs/configuration.md)
 - [Области launchd и безопасность](docs/launchd.md)
 - [CI и выпуск через Homebrew](docs/release.md)
 - [Спецификация](docs/SPEC.md) и [план](docs/PLAN.md)
+
+Лицензия: [MIT](LICENSE).
