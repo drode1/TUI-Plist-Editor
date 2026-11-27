@@ -1,0 +1,5 @@
+/.ai/
+/review-*.md
+/dist/
+/tui-plist-editor
+__pycache__/

@@ -1,0 +1,163 @@
+package job
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type Scope string
+
+const (
+	UserAgent   Scope = "user-agent"
+	GlobalAgent Scope = "global-agent"
+	Daemon      Scope = "daemon"
+)
+
+type Config struct {
+	Scope   Scope `yaml:"scope"`
+	Enabled bool  `yaml:"enabled"`
+	Job     Job   `yaml:"job"`
+}
+
+type Job struct {
+	Label                 string            `yaml:"Label"`
+	ProgramArguments      []string          `yaml:"ProgramArguments"`
+	WorkingDirectory      string            `yaml:"WorkingDirectory,omitempty"`
+	EnvironmentVariables  map[string]string `yaml:"EnvironmentVariables,omitempty"`
+	StartCalendarInterval Schedule          `yaml:"StartCalendarInterval,omitempty"`
+	StartInterval         *int              `yaml:"StartInterval,omitempty"`
+	RunAtLoad             bool              `yaml:"RunAtLoad,omitempty"`
+	KeepAlive             *KeepAlive        `yaml:"KeepAlive,omitempty"`
+	WatchPaths            []string          `yaml:"WatchPaths,omitempty"`
+	QueueDirectories      []string          `yaml:"QueueDirectories,omitempty"`
+	StandardOutPath       string            `yaml:"StandardOutPath,omitempty"`
+	StandardErrorPath     string            `yaml:"StandardErrorPath,omitempty"`
+	UserName              string            `yaml:"UserName,omitempty"`
+	GroupName             string            `yaml:"GroupName,omitempty"`
+}
+
+var dnsPart = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func ValidateLabel(label string) error {
+	if len(label) <= 249 && strings.Contains(label, ".") {
+		valid := true
+		for part := range strings.SplitSeq(label, ".") {
+			if !dnsPart.MatchString(part) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return nil
+		}
+	}
+	return fmt.Errorf("Label: нужен идентификатор reverse-DNS в нижнем регистре (например, com.example.task)")
+}
+
+func (c Config) ValidateIdentity() error {
+	switch c.Scope {
+	case UserAgent, GlobalAgent, Daemon:
+		return ValidateLabel(c.Job.Label)
+	default:
+		return fmt.Errorf("неизвестная область %q", c.Scope)
+	}
+}
+
+// ValidatePath accepts literal, absolute paths. It must not clean away a path
+// component before callers check the actual filesystem object at that component.
+func ValidatePath(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return fmt.Errorf("нужен абсолютный путь без ~, лишних /, . или ..")
+	}
+	if strings.ContainsFunc(path, unicode.IsControl) || !xmlString(path) {
+		return fmt.Errorf("путь содержит недопустимые символы")
+	}
+	return nil
+}
+
+func (c Config) Validate() error {
+	if err := c.ValidateIdentity(); err != nil {
+		return err
+	}
+	j := &c.Job
+	if len(j.ProgramArguments) == 0 {
+		return fmt.Errorf("ProgramArguments: укажите исполняемый файл")
+	}
+	if err := ValidatePath(j.ProgramArguments[0]); err != nil {
+		return fmt.Errorf("ProgramArguments[0]: %w", err)
+	}
+	for i, arg := range j.ProgramArguments[1:] {
+		if !xmlString(arg) {
+			return fmt.Errorf("ProgramArguments[%d]: недопустимые символы", i+1)
+		}
+	}
+	for _, field := range [...]struct{ name, path string }{
+		{"WorkingDirectory", j.WorkingDirectory},
+		{"StandardOutPath", j.StandardOutPath},
+		{"StandardErrorPath", j.StandardErrorPath},
+	} {
+		if field.path != "" {
+			if err := ValidatePath(field.path); err != nil {
+				return fmt.Errorf("%s: %w", field.name, err)
+			}
+		}
+	}
+	for _, field := range [...]struct {
+		name  string
+		paths []string
+	}{{"WatchPaths", j.WatchPaths}, {"QueueDirectories", j.QueueDirectories}} {
+		for i, path := range field.paths {
+			if err := ValidatePath(path); err != nil {
+				return fmt.Errorf("%s[%d]: %w", field.name, i, err)
+			}
+		}
+	}
+	for key, val := range j.EnvironmentVariables {
+		if key == "" || strings.ContainsRune(key, '=') || strings.ContainsFunc(key, unicode.IsControl) || !xmlString(key) {
+			return fmt.Errorf("EnvironmentVariables: недопустимое имя %q", key)
+		}
+		if !xmlString(val) {
+			return fmt.Errorf("EnvironmentVariables[%q]: недопустимые символы", key)
+		}
+	}
+	if j.StartInterval != nil && *j.StartInterval <= 0 {
+		return fmt.Errorf("StartInterval: требуется положительное число секунд")
+	}
+	if err := j.StartCalendarInterval.Validate(); err != nil {
+		return err
+	}
+	if j.KeepAlive != nil {
+		if err := j.KeepAlive.Validate(); err != nil {
+			return err
+		}
+	}
+	if c.Scope != Daemon && (j.UserName != "" || j.GroupName != "") {
+		return fmt.Errorf("UserName и GroupName доступны только для daemon")
+	}
+	for _, name := range [...]string{j.UserName, j.GroupName} {
+		if !xmlString(name) || strings.ContainsFunc(name, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || r == ':' || r == '/'
+		}) {
+			return fmt.Errorf("UserName и GroupName должны быть короткими именами учётных записей")
+		}
+	}
+	return nil
+}
+
+func xmlString(s string) bool {
+	for len(s) != 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+		if r == utf8.RuneError && size == 1 {
+			return false
+		}
+		if r < ' ' && r != '\t' && r != '\n' && r != '\r' || r == 0xfffe || r == 0xffff {
+			return false
+		}
+	}
+	return true
+}
