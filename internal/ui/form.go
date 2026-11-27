@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -13,46 +15,67 @@ import (
 
 type draft struct {
 	base   job.Config
+	origin job.Config // Snapshot of the loaded file: changed() compares every edit against it.
 	create bool
+	dirty  bool
+	fields []field
 
 	argv, env, calendar, interval, keepAlive, watch, queue string
 }
 
 func newDraft(cfg job.Config, create bool) *draft {
-	d := &draft{base: cfg, create: create}
-	j := &cfg.Job
+	d := &draft{base: cfg, origin: cfg, create: create}
+	d.argv, d.env, d.calendar, d.interval, d.keepAlive, d.watch, d.queue = jobTexts(&cfg.Job)
+	d.fields = fieldsFor(d)
+	return d
+}
+
+// jobTexts serializes the structured Job values into the editable draft strings.
+func jobTexts(j *job.Job) (argv, env, calendar, interval, keepAlive, watch, queue string) {
 	if len(j.ProgramArguments) != 0 {
-		d.argv = jsonText(j.ProgramArguments)
+		argv = jsonText(j.ProgramArguments)
 	}
 	if len(j.EnvironmentVariables) != 0 {
-		d.env = jsonText(j.EnvironmentVariables)
+		env = jsonText(j.EnvironmentVariables)
 	}
 	switch len(j.StartCalendarInterval) {
 	case 0:
 	case 1:
-		d.calendar = jsonText(j.StartCalendarInterval[0])
+		calendar = jsonText(j.StartCalendarInterval[0])
 	default:
-		d.calendar = jsonText(j.StartCalendarInterval)
+		calendar = jsonText(j.StartCalendarInterval)
 	}
 	if j.StartInterval != nil {
-		d.interval = strconv.Itoa(*j.StartInterval)
+		interval = strconv.Itoa(*j.StartInterval)
 	}
 	if j.KeepAlive != nil {
 		value, _ := j.KeepAlive.MarshalYAML()
-		d.keepAlive = jsonText(value)
+		keepAlive = jsonText(value)
 	}
 	if len(j.WatchPaths) != 0 {
-		d.watch = jsonText(j.WatchPaths)
+		watch = jsonText(j.WatchPaths)
 	}
 	if len(j.QueueDirectories) != 0 {
-		d.queue = jsonText(j.QueueDirectories)
+		queue = jsonText(j.QueueDirectories)
 	}
-	return d
+	return argv, env, calendar, interval, keepAlive, watch, queue
 }
 
 func jsonText(value any) string {
-	data, _ := json.Marshal(value) // The form only formats strings, numbers, booleans and typed collections.
+	data, _ := json.MarshalIndent(value, "", "  ") // Values are typed strings, numbers, booleans and collections.
 	return string(data)
+}
+
+func formatJSON(text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", nil
+	}
+	var formatted bytes.Buffer
+	if err := json.Indent(&formatted, []byte(text), "", "  "); err != nil {
+		return "", fmt.Errorf("проверьте формат JSON: %w", err)
+	}
+	return formatted.String(), nil
 }
 
 func parseJSON[T any](text string) (T, error) {
@@ -161,8 +184,88 @@ func (d *draft) config() (job.Config, error) {
 	return cfg, cfg.Validate()
 }
 
-func input(title, help, example string, value *string) *huh.Input {
-	return huh.NewInput().Title(title).Description(help).Placeholder(example).Value(value)
+type fieldKind uint8
+
+const (
+	textField fieldKind = iota
+	jsonField
+	scopeField
+	toggleField
+)
+
+type field struct {
+	name, section, hint, empty string
+	kind                       fieldKind
+	value                      *string
+	validate                   func(string) error
+	identity, daemonOnly       bool
+	lines                      []string // Multiline values, split only when the value changes.
+}
+
+func (d *draft) pending() bool { return d != nil && (d.create || d.dirty) }
+
+// changed reports whether the draft differs from the loaded file. Editors mutate
+// base in place while the structured values live in the draft strings, so both
+// are compared against the origin snapshot.
+func (d *draft) changed() bool {
+	if !reflect.DeepEqual(d.base, d.origin) {
+		return true
+	}
+	argv, env, calendar, interval, keepAlive, watch, queue := jobTexts(&d.origin.Job)
+	return d.argv != argv || d.env != env || d.calendar != calendar || d.interval != interval ||
+		d.keepAlive != keepAlive || d.watch != watch || d.queue != queue
+}
+
+func (f *field) locked(d *draft) bool {
+	return f.identity && !d.create || f.daemonOnly && d.base.Scope != job.Daemon
+}
+
+func (f *field) display(d *draft) string {
+	if f.daemonOnly && d.base.Scope != job.Daemon {
+		return "только daemon"
+	}
+	switch f.kind {
+	case scopeField:
+		return string(d.base.Scope)
+	case toggleField:
+		return strconv.FormatBool(d.base.Job.RunAtLoad)
+	default:
+		if *f.value != "" {
+			return *f.value
+		}
+		if f.empty != "" {
+			return f.empty
+		}
+		return "—"
+	}
+}
+
+func (f *field) split() {
+	f.lines = nil
+	if f.kind == jsonField && strings.ContainsRune(*f.value, '\n') {
+		f.lines = strings.Split(*f.value, "\n")
+	}
+}
+
+func (f *field) accept(text string) (bool, error) {
+	if f.validate != nil {
+		if err := f.validate(text); err != nil {
+			return false, err
+		}
+	}
+	if f.kind == jsonField {
+		formatted, err := formatJSON(text)
+		if err != nil {
+			return false, err
+		}
+		text = formatted
+	}
+	if text == *f.value {
+		return false, nil
+	}
+	*f.value = text
+	f.split()
+	return true, nil
 }
 
 func check[T any](parse func(string) (T, error)) func(string) error {
@@ -179,55 +282,64 @@ func optionalPath(s string) error {
 	return job.ValidatePath(s)
 }
 
-func (d *draft) form(width, height int) *huh.Form {
+func fieldsFor(d *draft) []field {
 	j := &d.base.Job
-	var groups []*huh.Group
-	if d.create {
-		groups = append(groups, huh.NewGroup(
-			input("Label", "Имя файла и идентификатор launchd", "com.example.task", &j.Label).Validate(job.ValidateLabel),
-			huh.NewSelect[job.Scope]().Title("Область").Value(&d.base.Scope).Options(
-				huh.NewOption("User agent - мой GUI-сеанс", job.UserAgent),
-				huh.NewOption("Global agent - GUI-сеансы всех пользователей", job.GlobalAgent),
-				huh.NewOption("Daemon - системный домен", job.Daemon),
-			),
-		).Title("Задание"))
+	fields := []field{
+		{name: "Label", section: "ЗАДАНИЕ", hint: "Имя файла и идентификатор: com.example.task", value: &j.Label, validate: job.ValidateLabel, identity: true},
+		{name: "Scope", hint: "←/→ сменить область · Enter принять", kind: scopeField, identity: true},
+		{name: "ProgramArguments", hint: `["/usr/bin/true", "один аргумент"] · Первый элемент — абсолютный путь`, empty: "[]", kind: jsonField, value: &d.argv, validate: check(parseArguments)},
+		{name: "WorkingDirectory", hint: "Абсолютный путь к рабочему каталогу", value: &j.WorkingDirectory, validate: optionalPath},
+		{name: "EnvironmentVariables", hint: `{"LANG":"en_US.UTF-8"} · Не указывайте секреты`, empty: "{}", kind: jsonField, value: &d.env, validate: check(parseJSON[map[string]string])},
+		{name: "StartCalendarInterval", section: "РАСПИСАНИЕ И ТРИГГЕРЫ", hint: `{"Hour":9,"Minute":0} или массив таких правил`, kind: jsonField, value: &d.calendar, validate: check(parseCalendar)},
+		{name: "StartInterval", hint: "Положительное число секунд", value: &d.interval, validate: check(parseInterval)},
+		{name: "RunAtLoad", hint: "Enter переключает запуск при загрузке", kind: toggleField},
+		{name: "KeepAlive", hint: `true, false или {"SuccessfulExit":false}`, kind: jsonField, value: &d.keepAlive, validate: check(parseKeepAlive)},
+		{name: "WatchPaths", hint: `["/absolute/path"] · launchd может пропускать события`, empty: "[]", kind: jsonField, value: &d.watch, validate: check(parsePaths)},
+		{name: "QueueDirectories", hint: `["/absolute/queue"] · Запуск, пока каталог не пуст`, empty: "[]", kind: jsonField, value: &d.queue, validate: check(parsePaths)},
+		{name: "StandardOutPath", section: "ВЫВОД И УЧЁТНАЯ ЗАПИСЬ", hint: "Абсолютный путь для stdout", value: &j.StandardOutPath, validate: optionalPath},
+		{name: "StandardErrorPath", hint: "Абсолютный путь для stderr", value: &j.StandardErrorPath, validate: optionalPath},
+		{name: "UserName", hint: "Имя пользователя демона · По умолчанию root", value: &j.UserName, daemonOnly: true},
+		{name: "GroupName", hint: "Группа демона · По умолчанию группа пользователя", value: &j.GroupName, daemonOnly: true},
 	}
-	groups = append(groups,
-		huh.NewGroup(
-			input("ProgramArguments", "Массив JSON. Первый элемент - абсолютный путь. Shell не используется.", `["/usr/bin/true", "один аргумент"]`, &d.argv).
-				Validate(check(parseArguments)),
-			input("WorkingDirectory", "Необязательный абсолютный путь", "/absolute/directory", &j.WorkingDirectory).
-				Validate(optionalPath),
-			input("EnvironmentVariables", "Словарь строк JSON. Не указывайте секреты.", `{"LANG":"en_US.UTF-8"}`, &d.env).
-				Validate(check(parseJSON[map[string]string])),
-		).Title("Команда и окружение"),
-		huh.NewGroup(
-			input("StartCalendarInterval", "Словарь или массив словарей JSON. Пропущенные поля - любое значение.", `[{"Hour":9,"Minute":0},{"Hour":18,"Minute":0}]`, &d.calendar).
-				Validate(check(parseCalendar)),
-			input("StartInterval", "Число секунд. Эта настройка независима от календаря.", "300", &d.interval).
-				Validate(check(parseInterval)),
-		).Title("Расписание"),
-		huh.NewGroup(
-			huh.NewConfirm().Title("RunAtLoad - запустить при загрузке").Value(&j.RunAtLoad).Affirmative("Да").Negative("Нет"),
-			input("KeepAlive", "true, false или словарь условий JSON", `{"SuccessfulExit":false}`, &d.keepAlive).
-				Validate(check(parseKeepAlive)),
-		).Title("Условия запуска"),
-		huh.NewGroup(
-			input("WatchPaths", "Массив абсолютных путей. launchd может пропустить события.", `["/absolute/path"]`, &d.watch).
-				Validate(check(parsePaths)),
-			input("QueueDirectories", "Массив абсолютных путей. Запуск, пока каталог не пуст.", `["/absolute/queue"]`, &d.queue).
-				Validate(check(parsePaths)),
-		).Title("Файловые триггеры"),
-		huh.NewGroup(
-			input("StandardOutPath", "Необязательный абсолютный путь для stdout", "/absolute/stdout.log", &j.StandardOutPath).
-				Validate(optionalPath),
-			input("StandardErrorPath", "Необязательный абсолютный путь для stderr", "/absolute/stderr.log", &j.StandardErrorPath).
-				Validate(optionalPath),
-		).Title("Вывод"),
-		huh.NewGroup(
-			input("UserName", "Учётная запись демона. Если не задана, запускается от root.", "", &j.UserName),
-			input("GroupName", "Группа демона. Если не задана, используется группа учётной записи.", "", &j.GroupName),
-		).Title("Учётная запись демона").WithHideFunc(func() bool { return d.base.Scope != job.Daemon }),
-	)
-	return huh.NewForm(groups...).WithWidth(width).WithHeight(height)
+	for i := range fields {
+		fields[i].split()
+	}
+	return fields
+}
+
+type inlineEditor struct {
+	widget huh.Field
+	text   string
+	scope  job.Scope
+}
+
+func newEditor(f *field, d *draft) *inlineEditor {
+	e := &inlineEditor{}
+	keys := huh.NewDefaultKeyMap()
+	switch f.kind {
+	case scopeField:
+		e.scope = d.base.Scope
+		keys.Select.Filter.SetEnabled(false)
+		selectScope := huh.NewSelect[job.Scope]().
+			Options(
+				huh.NewOption("user-agent", job.UserAgent),
+				huh.NewOption("global-agent", job.GlobalAgent),
+				huh.NewOption("daemon", job.Daemon),
+			).
+			Value(&e.scope)
+		selectScope.WithKeyMap(keys)
+		e.widget = selectScope.Inline(true)
+	case jsonField:
+		e.text = *f.value
+		keys.Text.NewLine.SetKeys("enter", "alt+enter", "ctrl+j")
+		keys.Text.Next.SetEnabled(false)
+		keys.Text.Submit.SetEnabled(false)
+		keys.Text.Editor.SetEnabled(false)
+		e.widget = huh.NewText().ExternalEditor(false).Value(&e.text).WithKeyMap(keys)
+	default:
+		e.text = *f.value
+		e.widget = huh.NewInput().Prompt("").Value(&e.text).WithKeyMap(keys)
+	}
+	e.widget.WithTheme(huh.ThemeFunc(editorTheme))
+	return e
 }
