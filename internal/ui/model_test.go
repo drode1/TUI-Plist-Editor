@@ -218,7 +218,7 @@ func TestCreateYAMLFromInlineEditors(t *testing.T) {
 	press(m, 'l')
 	special(m, tea.KeyEsc)
 
-	focusField(t, m, "+ Добавить аргумент")
+	focusField(t, m, "ProgramArguments")
 	special(m, tea.KeyEnter)
 	special(m, tea.KeyEsc) // Opening and leaving an empty add row does not add a value.
 	special(m, tea.KeyEnter)
@@ -228,10 +228,10 @@ func TestCreateYAMLFromInlineEditors(t *testing.T) {
 	special(m, tea.KeyEnter)
 	special(m, tea.KeyEnter) // An explicitly empty argument.
 
-	focusField(t, m, "ProgramArguments")
+	focusField(t, m, "[0] Программа")
 	press(m, 'i')
 	paste(m, "relative/path")
-	if cmd := control(m, 's'); cmd != nil || m.editor == nil || !strings.Contains(m.View().Content, "ProgramArguments:") {
+	if cmd := control(m, 's'); cmd != nil || m.editor == nil || !strings.Contains(m.View().Content, "[0] Программа:") {
 		t.Fatal("invalid executable closed the editor, scheduled a write or did not identify the field")
 	}
 	special(m, tea.KeyEsc)
@@ -606,7 +606,7 @@ func TestInlineValidationUsesSelectedLanguage(t *testing.T) {
 				field, input, want string
 			}{
 				{"Label", "invalid", tt.label},
-				{"ProgramArguments", "relative", tt.path},
+				{tt.lang.Text("[0] Executable", "[0] Программа"), "relative", tt.path},
 			} {
 				focusField(t, m, item.field)
 				m.beginEditor()
@@ -614,7 +614,7 @@ func TestInlineValidationUsesSelectedLanguage(t *testing.T) {
 				if m.acceptEditor() || !strings.Contains(locale.ErrorText(tt.lang, m.problem), item.want) {
 					t.Fatalf("%s: error = %v", item.field, m.problem)
 				}
-				m.editor, m.inserting = nil, false
+				m.editor = nil
 			}
 		})
 	}
@@ -753,7 +753,7 @@ func TestArgumentEditingPreservesSpecialValuesAndOrder(t *testing.T) {
 	if strings.Contains(ansi.Strip(m.View().Content), "OLD1") {
 		t.Fatal("removed variable still appears in the view")
 	}
-	focusField(t, m, "ProgramArguments")
+	focusField(t, m, "[0] Executable")
 	press(m, 'd')
 	focusField(t, m, "Label")
 	press(m, 'd')
@@ -939,7 +939,7 @@ func TestDeleteSavedJobKeepsNewDraftAndItsIncompleteInput(t *testing.T) {
 	press(m, 'n')
 	paste(m, "com.example.new")
 	special(m, tea.KeyEsc)
-	focusField(t, m, "ProgramArguments")
+	focusField(t, m, "[0] Executable")
 	press(m, 'i')
 	paste(m, "unfinished")
 	special(m, tea.KeyEsc)
@@ -1019,5 +1019,165 @@ func TestDirectPrivilegedActionDoesNotResumeAfterShrinkOrSudoFailure(t *testing.
 	}
 	if list, err := store.List(); err != nil || !sameJobConfigs(list, cfg) || manager.calls != 0 {
 		t.Fatalf("cancelled requests modified jobs: %+v, %v, calls %d", list, err, manager.calls)
+	}
+}
+
+func TestUnfinishedInputWarnsButDoesNotBlockOtherFields(t *testing.T) {
+	store := job.NewStore(t.TempDir(), "")
+	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{
+		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"},
+	}}
+	if err := store.Save(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	m := New(t.Context(), store, new(testManager), 501, locale.English).(*model)
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
+	m.Update(m.Init()())
+
+	focusField(t, m, "EnvironmentVariables")
+	special(m, tea.KeyEnter)
+	paste(m, "NEW_NAME")
+	special(m, tea.KeyEsc)
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "NORMAL") || !strings.Contains(view, "NEW_NAME") ||
+		!strings.Contains(view, "Unfinished input:") || !strings.Contains(view, "NAME=value") {
+		t.Fatalf("Escape did not warn and retain the incomplete variable:\n%s", view)
+	}
+
+	special(m, tea.KeyDown) // StartCalendarInterval
+	press(m, 'i')
+	paste(m, "Hour=24")
+	special(m, tea.KeyTab)
+	view = ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "▸ StartInterval") || !strings.Contains(view, "! 2 unfinished") {
+		t.Fatalf("Tab did not leave the incomplete calendar rule and advance:\n%s", view)
+	}
+	press(m, 'i')
+	paste(m, "60")
+	special(m, tea.KeyEsc)
+	if cmd := control(m, 's'); cmd != nil || !strings.Contains(m.View().Content, "Unfinished input:") {
+		t.Fatal("saving must warn without scheduling a write while values are incomplete")
+	}
+	if list, err := store.List(); err != nil || !sameJobConfigs(list, cfg) {
+		t.Fatalf("unfinished input modified the saved YAML: %+v, %v", list, err)
+	}
+	// Save placed the cursor on the first unfinished value.
+	press(m, 'i')
+	paste(m, "=with spaces")
+	special(m, tea.KeyEsc)
+	focusField(t, m, "StartCalendarInterval")
+	press(m, 'i')
+	control(m, 'u')
+	paste(m, "Hour=23")
+	special(m, tea.KeyEsc)
+	cmd := control(m, 's')
+	if cmd == nil {
+		t.Fatalf("corrected input did not save: %v", m.problem)
+	}
+	_, reload := m.Update(cmd())
+	if reload == nil {
+		t.Fatalf("saving corrected input failed: %v", m.problem)
+	}
+	m.Update(reload())
+	got, _ := m.selected()
+	job := got.Job
+	if job.EnvironmentVariables["NEW_NAME"] != "with spaces" || job.StartInterval == nil || *job.StartInterval != 60 ||
+		len(job.StartCalendarInterval) != 1 || job.StartCalendarInterval[0].Hour == nil || *job.StartCalendarInterval[0].Hour != 23 {
+		t.Fatalf("correcting the inputs lost draft changes: %+v", job)
+	}
+}
+
+func TestUnfinishedCollectionInputFollowsItsEntry(t *testing.T) {
+	store := job.NewStore(t.TempDir(), "")
+	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{
+		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"},
+		EnvironmentVariables: map[string]string{"A": "remove", "B": "change", "C": "keep"},
+	}}
+	if err := store.Save(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	m := New(t.Context(), store, new(testManager), 501, locale.English).(*model)
+	m.Update(m.Init()())
+	focusField(t, m, "EnvironmentVariables")
+	special(m, tea.KeyDown)
+	special(m, tea.KeyDown)
+	press(m, 'i')
+	control(m, 'u')
+	paste(m, "B")
+	special(m, tea.KeyEsc)
+	special(m, tea.KeyUp)
+	press(m, 'd')
+	press(m, 'i')
+	paste(m, "=updated")
+	special(m, tea.KeyEsc)
+	cmd := control(m, 's')
+	if cmd == nil {
+		t.Fatalf("could not save after deleting the preceding entry: %v", m.problem)
+	}
+	_, reload := m.Update(cmd())
+	if reload == nil {
+		t.Fatalf("corrected entry did not save: %v", m.problem)
+	}
+	m.Update(reload())
+	got, _ := m.selected()
+	if want := map[string]string{"B": "updated", "C": "keep"}; !reflect.DeepEqual(got.Job.EnvironmentVariables, want) {
+		t.Fatalf("saved variables = %q, want %q", got.Job.EnvironmentVariables, want)
+	}
+}
+
+func TestTabOpensAddRowsWithoutEditingExistingValues(t *testing.T) {
+	hour := 9
+	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{
+		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true", "--existing"},
+		EnvironmentVariables: map[string]string{"SET": "existing"}, StartCalendarInterval: job.Schedule{{Hour: &hour}},
+		WatchPaths: []string{"/tmp/watched"}, QueueDirectories: []string{"/tmp/queued"},
+	}}
+	m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501, locale.English).(*model)
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
+	m.Update(loaded{jobs: []job.Config{cfg}})
+	checkInsert := func(label string) {
+		t.Helper()
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "INSERT") || !strings.Contains(view, "▸ "+label+":") {
+			t.Fatalf("expected to edit %s directly:\n%s", label, view)
+		}
+	}
+	for _, tt := range []struct{ from, add string }{
+		{"Scope", "+ Add argument"},
+		{"[0] Executable", "+ Add argument"},
+		{"WorkingDirectory", "+ Add variable"},
+		{"+ Add variable", "+ Add calendar rule"},
+		{"KeepAlive", "+ Add watch path"},
+		{"+ Add watch path", "+ Add queue directory"},
+	} {
+		focusField(t, m, tt.from)
+		special(m, tea.KeyEnter)
+		special(m, tea.KeyTab)
+		checkInsert(tt.add)
+		special(m, tea.KeyEsc)
+	}
+	focusField(t, m, "ProgramArguments")
+	press(m, 'i')
+	checkInsert("+ Add argument")
+	if cmd := control(m, 's'); cmd != nil || m.draft.pending() {
+		t.Fatal("opening an empty add row and saving should not add an empty entry")
+	}
+}
+
+func TestUnfinishedInputWarnsBeforeQuitWithoutSaving(t *testing.T) {
+	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{
+		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"},
+	}}
+	m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501, locale.English).(*model)
+	m.Update(loaded{jobs: []job.Config{cfg}})
+	focusField(t, m, "EnvironmentVariables")
+	press(m, 'i')
+	paste(m, "INCOMPLETE")
+	special(m, tea.KeyEsc)
+	if cmd := press(m, 'q'); cmd != nil || !strings.Contains(m.View().Content, "q again to exit without saving") {
+		t.Fatal("the first q must warn before leaving unfinished input")
+	}
+	if cmd := press(m, 'q'); cmd == nil {
+		t.Fatal("q after the warning must allow quitting without saving")
 	}
 }

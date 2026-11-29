@@ -143,7 +143,7 @@ func (m *model) View() tea.View {
 	footer += ansi.Truncate(status, m.width, "…") + "\n" +
 		ansi.Truncate(help, m.width, "…") + "\n" + ansi.Truncate(actions, m.width, "…")
 	mode := "NORMAL"
-	if m.inserting {
+	if m.editor != nil {
 		mode = "INSERT"
 	}
 	top := bold.Render("tui-plist-editor") + muted.Render("  /  launchd") + "  " + accent.Bold(true).Render(mode)
@@ -231,7 +231,7 @@ func (m *model) fileLines(g layout) []string {
 		if cfg.Enabled {
 			status = green.Render("● ")
 		}
-		if jobIndex == m.index && m.draft != nil && !m.draft.create && (m.draft.pending() || m.editor != nil && !m.inserting) {
+		if jobIndex == m.index && m.draft.pending() && !m.draft.create {
 			status = warning.Render("* ")
 		}
 		label := fileName(cfg.Job.Label, g.left-13)
@@ -263,10 +263,17 @@ func (m *model) rightPane(g layout) (title, footer string, lines []string) {
 	if m.draft.create {
 		title = m.lang.Text("New YAML", "Новый YAML")
 	}
-	if m.draft.pending() || m.editor != nil && !m.inserting {
+	if m.draft.pending() {
 		title += " *"
 	}
 	lines, footer = m.parameterLines(g)
+	if count := len(m.draft.unfinished); count > 0 {
+		inputs := fmt.Sprintf(m.lang.Text("! %d unfinished", "! незавершённых: %d"), count)
+		if footer != "" {
+			inputs += " · " + footer
+		}
+		footer = inputs
+	}
 	return title, footer, lines
 }
 
@@ -301,7 +308,11 @@ func (m *model) fieldSize(i int, f field, g layout) fieldSize {
 		return fieldSize{values: m.editor.height, headings: headings, stacked: m.editor.stacked}
 	}
 	n := max(1, len(f.lines))
-	stacked := n > 1 || (!f.adding() && f.kind != listField && g.inlineWidth(f) < 12)
+	_, unfinished := m.draft.unfinished[f.inputKey()]
+	if unfinished {
+		n = 1
+	}
+	stacked := n > 1 || (unfinished || !f.adding() && f.kind != listField) && g.inlineWidth(f) < 12
 	return fieldSize{values: n, headings: headings, stacked: stacked}
 }
 
@@ -365,7 +376,8 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 			}
 			start++
 		}
-		label := m.fieldLabel(i, f)
+		input, unfinished := m.draft.unfinished[f.inputKey()]
+		label := m.fieldLabel(i, f, unfinished)
 		var editLines []string
 		if m.editor != nil && m.fieldIndex == i {
 			editLines = strings.Split(m.editor.widget.View(), "\n")
@@ -383,6 +395,8 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 				if y < len(editLines) {
 					value = editLines[y]
 				}
+			case unfinished:
+				value = warning.Render(safeText(argumentDisplay(input.text)))
 			case f.lines != nil:
 				value = accent.Render(safeText(f.lines[y]))
 			default:
@@ -399,7 +413,7 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 			}
 			if size.stacked {
 				lines = append(lines, "  "+value)
-			} else if f.kind == listField || f.adding() && editLines == nil {
+			} else if f.kind == listField || f.adding() && editLines == nil && !unfinished {
 				lines = append(lines, label)
 			} else {
 				lines = append(lines, label+muted.Render(": ")+value)
@@ -409,9 +423,12 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 	return lines, rangeText(top, g.rows, total)
 }
 
-func (m *model) fieldLabel(i int, f field) string {
+func (m *model) fieldLabel(i int, f field, unfinished bool) string {
 	if m.inFields && m.highlightedField() == i {
 		return accent.Bold(true).Render("▸ " + f.label())
+	}
+	if unfinished {
+		return warning.Render("! " + f.label())
 	}
 	return "  " + f.label()
 }
@@ -437,16 +454,23 @@ func (m *model) statusLine() (string, lipgloss.Style) {
 		return t("Working…", "Выполняю операцию…"), muted
 	case m.problem != nil:
 		text := statusText.Replace(safeText(locale.ErrorText(m.lang, m.problem)))
-		if !m.inserting && m.doc == nil {
+		if m.editor == nil && m.doc == nil {
 			return t("! details · ", "! детали · ") + text, failure
 		}
 		return text, failure
+	case m.quitArmed:
+		return m.notice, warning
 	case m.notice != "":
 		return m.notice, accent
 	case m.inFields && m.doc == nil && m.draft != nil:
-		return m.fieldHint(m.draft.fieldAt(m.fieldIndex)), muted
-	case m.doc == nil:
-		return "", muted
+		f := m.draft.fieldAt(m.fieldIndex)
+		if m.editor == nil {
+			if input, ok := m.draft.unfinished[f.inputKey()]; ok {
+				message := statusText.Replace(safeText(locale.ErrorText(m.lang, input.cause)))
+				return t("Unfinished input: ", "Незавершённый ввод: ") + f.label() + ": " + message, warning
+			}
+		}
+		return m.fieldHint(f), muted
 	default:
 		return "", muted
 	}
@@ -483,7 +507,7 @@ func (m *model) help() (string, string) {
 		return t("Esc back · ↑↓ / PgUp / PgDn scroll", "Esc назад · ↑↓ / PgUp / PgDn прокрутить"), t("←→ scroll plist horizontally", "←→ горизонтальная прокрутка plist")
 	case m.search != nil:
 		return m.searchHelp()
-	case m.inserting:
+	case m.editor != nil:
 		keys := t("Esc keep input · Ctrl+S save YAML", "Esc оставить ввод · Ctrl+S сохранить YAML")
 		f := m.draft.fieldAt(m.fieldIndex)
 		switch {
@@ -496,13 +520,13 @@ func (m *model) help() (string, string) {
 		default:
 			return t("Enter accept · Tab accept and advance", "Enter принять · Tab принять и дальше"), keys
 		}
-	case m.inFields && m.editor != nil:
-		return m.pendingInputHint(), t("Tab files · Ctrl+S save · x discard draft", "Tab файлы · Ctrl+S сохранить · x сбросить черновик")
 	default:
 		navigation := t("i edit · / search · Tab pane · ↑↓ select", "i править · / поиск · Tab панели · ↑↓ выбор")
 		if m.inFields {
 			f := m.draft.fieldAt(m.fieldIndex)
-			if f.clearable() {
+			if _, unfinished := m.draft.unfinished[f.inputKey()]; unfinished {
+				navigation = t("i finish · d discard input · ↑↓ select", "i исправить · d сбросить ввод · ↑↓ выбор")
+			} else if f.clearable() {
 				navigation = t("d clear · i edit · / search · ↑↓ select", "d очистить · i править · / поиск · ↑↓ выбор")
 			}
 		}

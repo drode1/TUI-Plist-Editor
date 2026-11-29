@@ -93,12 +93,11 @@ func (m *model) matchSearch() {
 			s.matches = append(s.matches, i)
 		}
 	}
-	if contains(m.draft.fieldAt(executableField).name) ||
-		len(cfg.Job.ProgramArguments) > 0 && contains(cfg.Job.ProgramArguments[0]) {
-		s.matches = append(s.matches, executableField)
+	if contains(m.draft.fieldAt(programArgumentsField).name) {
+		s.matches = append(s.matches, programArgumentsField)
 	}
-	for i := 1; i < len(cfg.Job.ProgramArguments); i++ {
-		if contains(cfg.Job.ProgramArguments[i]) {
+	for i, arg := range cfg.Job.ProgramArguments {
+		if contains(arg) {
 			s.matches = append(s.matches, executableField+i)
 		}
 	}

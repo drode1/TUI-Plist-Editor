@@ -222,7 +222,7 @@ func TestDraftClearingLastCollectionEntryRestoresEmpty(t *testing.T) {
 func TestDraftAddArgumentsBeforeExecutable(t *testing.T) {
 	d := newDraft(job.Config{Scope: job.UserAgent, Job: job.Job{Label: "com.example.argv"}}, true, locale.English)
 	row := executableField + 1
-	if !d.fieldAt(row).adding() || !d.fieldAt(row).literal() || d.fieldAt(row).arg != 1 {
+	if f := d.fieldAt(row); !f.adding() || !f.literal() || f.index != 1 {
 		t.Fatal("the first Add argument row must be available for argv[1]")
 	}
 	if err := d.saveField(row, ""); err != nil || !d.clearField(row) || d.changed() {
@@ -233,7 +233,7 @@ func TestDraftAddArgumentsBeforeExecutable(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if d.argument(0) != "" || d.fieldAt(row+2).arg != 3 || !d.fieldAt(row+2).adding() {
+	if f := d.fieldAt(row + 2); d.argument(0) != "" || f.index != 3 || !f.adding() {
 		t.Fatal("the executable slot and next Add row must be reserved")
 	}
 	if _, err := d.config(); err == nil {

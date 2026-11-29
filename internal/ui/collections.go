@@ -17,6 +17,7 @@ const (
 	calendarList
 	watchList
 	queueList
+	argvList
 	listGroups
 )
 
@@ -35,6 +36,8 @@ func (d *draft) listCount(group listGroup) int {
 		return len(j.WatchPaths)
 	case queueList:
 		return len(j.QueueDirectories)
+	case argvList:
+		return max(1, len(j.ProgramArguments))
 	default:
 		panic("unknown list group")
 	}
@@ -45,6 +48,9 @@ func (d *draft) addListRow(row int) int {
 }
 
 func (d *draft) listRow(group listGroup, index, count int) field {
+	if group == argvList {
+		return d.argumentRow(index, count)
+	}
 	t := d.lang.Text
 	f := field{kind: listEntryField, list: group, index: index}
 	var addEN, addRU string

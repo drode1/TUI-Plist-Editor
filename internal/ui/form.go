@@ -14,15 +14,15 @@ import (
 )
 
 type draft struct {
-	base     job.Config
-	origin   job.Config
-	lang     locale.Language
-	create   bool
-	dirty    bool
-	ownsArgs bool
-	fields   []field
-	envKeys  []string // Sorted on load. New and renamed entries keep their row.
-	ownsList [listGroups]bool
+	base       job.Config
+	origin     job.Config
+	lang       locale.Language
+	create     bool
+	dirty      bool
+	fields     []field
+	envKeys    []string // Sorted on load. New and renamed entries keep their row.
+	ownsList   [listGroups]bool
+	unfinished map[inputKey]unfinishedInput
 
 	draftText
 	originalText draftText
@@ -140,12 +140,53 @@ type field struct {
 	validate                         func(string) error
 	required, daemonOnly             bool
 	lines                            []string // Multiline JSON, split only when the value changes.
-	arg                              int
 	list                             listGroup
 	index                            int // Descriptor index or list entry index.
 }
 
-func (d *draft) pending() bool { return d != nil && (d.create || d.dirty) }
+// A row number changes as entries are added or removed. Input is instead
+// attached to a descriptor or an entry within one collection.
+type inputKey struct {
+	kind  fieldKind
+	list  listGroup
+	index int
+}
+
+type unfinishedInput struct {
+	text   string
+	cause  error
+	quoted bool
+}
+
+func (f field) inputKey() inputKey {
+	key := inputKey{kind: f.kind, list: f.list, index: f.index}
+	if f.adding() {
+		key.index = 0 // The add row has the same identity at every collection length.
+	}
+	return key
+}
+
+func (d *draft) shiftInputAfterRemoval(f field) {
+	if len(d.unfinished) == 0 {
+		return
+	}
+	key := f.inputKey()
+	for last := d.listCount(f.list) - 1; key.index < last; {
+		next := key
+		next.index++
+		if input, ok := d.unfinished[next]; ok {
+			d.unfinished[key] = input
+		} else {
+			delete(d.unfinished, key)
+		}
+		key = next
+	}
+	delete(d.unfinished, key)
+}
+
+func (d *draft) pending() bool {
+	return d != nil && (d.create || d.dirty || len(d.unfinished) != 0)
+}
 
 func (d *draft) changed() bool {
 	return d.draftText != d.originalText || !reflect.DeepEqual(d.base, d.origin)
@@ -155,19 +196,21 @@ func (f field) adding() bool {
 	return f.kind == addArgumentField || f.kind == listAddField
 }
 
+func (f field) entry() bool { return f.kind == argumentField || f.kind == listEntryField }
+
 func (f field) literal() bool {
-	return f.kind == addArgumentField || f.kind == argumentField && f.arg > 0 ||
+	return f.kind == addArgumentField || f.kind == argumentField && f.index > 0 ||
 		(f.kind == listEntryField || f.kind == listAddField) && f.list == envList
 }
 
 func (f field) clearable() bool {
-	return f.kind == toggleField || f.kind == listEntryField || f.kind == argumentField && f.arg > 0 ||
+	return f.kind == toggleField || f.kind == listEntryField || f.kind == argumentField && f.index > 0 ||
 		f.value != nil && !f.required
 }
 
 func (f field) label() string {
-	if f.kind == argumentField && f.arg > 0 {
-		return "[" + strconv.Itoa(f.arg) + "]"
+	if f.kind == argumentField && f.index > 0 {
+		return "[" + strconv.Itoa(f.index) + "]"
 	}
 	if f.kind == listEntryField {
 		return "[" + strconv.Itoa(f.index+1) + "]"
@@ -182,10 +225,10 @@ func (f field) display(d *draft) (text string, mutedValue bool) {
 	case toggleField:
 		return strconv.FormatBool(d.base.Job.RunAtLoad), false
 	case argumentField:
-		if value := d.argument(f.arg); value != "" {
+		if value := d.argument(f.index); value != "" {
 			return argumentDisplay(value), false
 		}
-		if f.arg > 0 {
+		if f.index > 0 {
 			return d.lang.Text("(empty)", "(пусто)"), true
 		}
 	case listEntryField:
@@ -235,12 +278,12 @@ func (d *draft) saveField(row int, text string) error {
 	f := d.fieldAt(row)
 	switch f.kind {
 	case argumentField, addArgumentField:
-		if f.arg == 0 {
+		if f.index == 0 {
 			if err := job.ValidatePath(text); err != nil {
 				return err
 			}
 		}
-		d.setArgument(f.arg, text)
+		d.setArgument(f.index, text)
 		return nil
 	case listEntryField, listAddField:
 		return d.saveListEntry(f.list, f.index, text)
@@ -258,10 +301,12 @@ func (d *draft) clearField(row int) bool {
 	}
 	switch f.kind {
 	case argumentField:
-		d.removeArgument(f.arg)
+		d.shiftInputAfterRemoval(f)
+		d.removeArgument(f.index)
 	case toggleField:
 		d.base.Job.RunAtLoad = false
 	case listEntryField:
+		d.shiftInputAfterRemoval(f)
 		d.clearListEntry(f.list, f.index)
 	default:
 		*f.value = ""
@@ -290,7 +335,7 @@ func fieldsFor(d *draft) []field {
 	fields := []field{
 		{name: "Label", section: t("JOB", "ЗАДАНИЕ"), hint: t("Reverse-DNS ID. Changing it renames the YAML and plist.", "Идентификатор reverse-DNS. Его смена задаёт новое имя YAML и plist."), placeholder: "com.example.task", value: &j.Label, validate: job.ValidateLabel, required: true},
 		{name: "Scope", kind: scopeField},
-		{name: "ProgramArguments", hint: t("Absolute path to the executable. Add arguments below.", "Абсолютный путь к программе. Добавляйте аргументы ниже."), placeholder: "/usr/bin/true", kind: argumentField},
+		{name: "ProgramArguments", hint: t("Enter adds an argument. Select [0] to edit the executable.", "Enter добавляет аргумент. Путь к программе задаётся в строке [0]."), kind: listField, list: argvList},
 		{name: "WorkingDirectory", hint: t("Directory the program starts in. Optional.", "Рабочий каталог при запуске. Необязательно."), placeholder: "/path/to/workdir", value: &j.WorkingDirectory, validate: optionalPath},
 		{name: "EnvironmentVariables", hint: t("One NAME=value per entry. Do not put secrets here.", "Одна строка NAME=value на переменную. Не указывайте секреты."), kind: listField, list: envList},
 		{name: "StartCalendarInterval", section: t("SCHEDULE AND TRIGGERS", "РАСПИСАНИЕ И ТРИГГЕРЫ"), hint: t("One rule per entry. Omit a key for any value. Use * for an all-wildcard rule.", "Одно правило на строку. Пропущенный ключ допускает любое значение. Знак * разрешает все значения."), kind: listField, list: calendarList},
@@ -326,9 +371,8 @@ type inlineEditor struct {
 
 func newEditor(f field, d *draft) *inlineEditor {
 	e := &inlineEditor{}
-	keys := huh.NewDefaultKeyMap()
-	switch f.kind {
-	case scopeField:
+	if f.kind == scopeField {
+		keys := huh.NewDefaultKeyMap()
 		e.scope = d.base.Scope
 		keys.Select.Filter.SetEnabled(false)
 		keys.Select.Left.SetKeys("h", "left")
@@ -340,26 +384,32 @@ func newEditor(f field, d *draft) *inlineEditor {
 		selectScope := huh.NewSelect[job.Scope]().Options(options[:]...).Value(&e.scope)
 		selectScope.WithKeyMap(keys)
 		e.widget = selectScope.Inline(true)
-	case jsonField:
-		e.text = *f.value
-		e.multilineText(f.placeholder, "enter")
-	case argumentField, addArgumentField, listEntryField, listAddField:
-		switch f.kind {
-		case argumentField:
-			e.text = d.argument(f.arg)
-		case listEntryField:
-			e.text = d.listText(f.list, f.index)
-		}
-		if !f.literal() {
-			e.singleLine(f.placeholder)
-		} else if needsArgumentLiteral(e.text) || strings.Count(e.text, "\n") >= maxInputLines {
-			e.quote(e.text)
+	} else {
+		input, unfinished := d.unfinished[f.inputKey()]
+		if unfinished {
+			e.text, e.quoted = input.text, input.quoted
 		} else {
+			switch f.kind {
+			case argumentField:
+				e.text = d.argument(f.index)
+			case listEntryField:
+				e.text = d.listText(f.list, f.index)
+			case textField, jsonField:
+				e.text = *f.value
+			}
+		}
+		switch {
+		case e.quoted:
+			e.singleLine("")
+		case f.kind == jsonField:
+			e.multilineText(f.placeholder, "enter")
+		case !f.literal():
+			e.singleLine(f.placeholder)
+		case needsArgumentLiteral(e.text) || strings.Count(e.text, "\n") >= maxInputLines:
+			e.quote(e.text)
+		default:
 			e.multilineText(f.placeholder, "alt+enter")
 		}
-	default:
-		e.text = *f.value
-		e.singleLine(f.placeholder)
 	}
 	e.widget.WithTheme(huh.ThemeFunc(editorTheme))
 	return e

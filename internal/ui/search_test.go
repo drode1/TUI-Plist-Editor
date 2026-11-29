@@ -85,7 +85,7 @@ func TestSearchFieldsPreviewsWithoutChangingDraft(t *testing.T) {
 		{"EXAMPLE.DRAFT", []int{0}},
 		{"SCO", []int{1}},
 		{"USER-AGENT", []int{1}},
-		{"GRAMARG", []int{executableField}},
+		{"GRAMARG", []int{programArgumentsField}},
 		{"/USR/BIN/TOOL", []int{executableField}},
 		{"NEEDLE", []int{executableField + 1, executableField + 29}},
 		{"empty argument", nil},

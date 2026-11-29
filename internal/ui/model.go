@@ -36,7 +36,7 @@ type model struct {
 	problem       error
 	draft         *draft
 	editor        *inlineEditor
-	inserting     bool
+	quitArmed     bool
 	search        *paneSearch
 	confirm       *request
 	authRequest   *request
@@ -89,7 +89,7 @@ func (m *model) showError(err error) {
 
 func (m *model) resetDraft() {
 	m.editor, m.draft = nil, nil
-	m.draftRow, m.inserting = false, false
+	m.draftRow, m.quitArmed = false, false
 	m.fieldIndex, m.top = 0, 0
 	if cfg, ok := m.selected(); ok {
 		m.draft = newDraft(cfg, false, m.lang)
@@ -109,6 +109,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		m.fitEditor()
 		if !m.supportedSize() {
+			m.quitArmed = false
 			m.authRequest = nil
 			if m.confirm != nil {
 				m.confirm, m.doc = nil, nil
@@ -175,7 +176,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.updateSearch(msg)
 		}
 		key := msg.String()
+		if m.quitArmed && key != "q" && key != "ctrl+c" {
+			m.quitArmed = false
+			m.status("")
+		}
 		if key == "ctrl+c" {
+			if m.editor == nil && m.doc == nil {
+				return m, m.quit()
+			}
 			if m.canLeave() {
 				return m, tea.Quit
 			}
@@ -184,7 +192,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.doc != nil {
 			return m, m.documentKey(key)
 		}
-		if m.inserting {
+		if m.editor != nil {
 			return m, m.editorKey(msg)
 		}
 		return m, m.screenKey(key)
@@ -192,7 +200,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.search != nil && !m.busy {
 		return m, m.updateSearch(msg)
 	}
-	if m.inserting && !m.busy {
+	if m.editor != nil && !m.busy {
 		return m, m.updateEditor(msg)
 	}
 	return m, nil
@@ -200,10 +208,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) canLeave() bool {
 	if m.draft.pending() || m.editor != nil {
-		if m.inserting {
+		if m.editor != nil {
 			m.status(m.lang.Text("Ctrl+S save YAML · Esc keep input", "Ctrl+S сохранить YAML · Esc оставить ввод"))
-		} else if m.editor != nil {
-			m.status(m.pendingInputHint())
 		} else {
 			m.status(m.lang.Text("Unsaved draft: Ctrl+S save · x discard", "Есть черновик: Ctrl+S сохранить · x сбросить"))
 		}
@@ -212,21 +218,27 @@ func (m *model) canLeave() bool {
 	return true
 }
 
-func (m *model) screenKey(key string) tea.Cmd {
-	if m.inFields && m.editor != nil {
-		switch key {
-		case "/", "up", "down", "j", "k", "home", "end":
-			m.status(m.pendingInputHint())
-			return nil
+func (m *model) quit() tea.Cmd {
+	if m.draft != nil && len(m.draft.unfinished) != 0 {
+		if m.quitArmed {
+			return tea.Quit
 		}
+		m.quitArmed = m.supportedSize()
+		m.status(m.lang.Text("Unfinished input. q again to exit without saving.", "Незавершённый ввод. Ещё раз q для выхода без записи."))
+		return nil
 	}
+	if m.canLeave() {
+		return tea.Quit
+	}
+	return nil
+}
+
+func (m *model) screenKey(key string) tea.Cmd {
 	switch key {
 	case "/":
 		return m.beginSearch()
 	case "q":
-		if m.canLeave() {
-			return tea.Quit
-		}
+		return m.quit()
 	case "n":
 		if m.canLeave() {
 			m.draft = newDraft(job.Config{Scope: job.UserAgent}, true, m.lang)
@@ -237,7 +249,7 @@ func (m *model) screenKey(key string) tea.Cmd {
 	case "ctrl+s":
 		return m.save()
 	case "x":
-		if m.draft.pending() || m.editor != nil {
+		if m.draft.pending() {
 			m.resetDraft()
 			m.status(m.lang.Text("Draft discarded.", "Черновик сброшен."))
 		}
@@ -283,10 +295,6 @@ func (m *model) screenKey(key string) tea.Cmd {
 		}
 	}
 	return nil
-}
-
-func (m *model) pendingInputHint() string {
-	return m.lang.Text("Unfinished input: i edit · d discard input", "Незавершённый ввод: i исправить · d сбросить ввод")
 }
 
 func (m *model) focusFields(on bool) {
@@ -369,8 +377,9 @@ func (m *model) moveFields(key string) {
 
 func (m *model) clearValue() {
 	d := m.draft
-	if m.editor != nil {
-		m.editor = nil // Explicitly discard the retained invalid edit, not the saved value.
+	key := d.fieldAt(m.fieldIndex).inputKey()
+	if _, incomplete := d.unfinished[key]; incomplete {
+		delete(d.unfinished, key)
 	} else if !d.clearField(m.fieldIndex) {
 		return
 	}
@@ -380,12 +389,6 @@ func (m *model) clearValue() {
 }
 
 func (m *model) beginEditor() tea.Cmd {
-	if m.editor != nil {
-		m.inserting = true
-		m.status("")
-		m.revealField()
-		return m.editor.widget.Focus()
-	}
 	f := m.draft.fieldAt(m.fieldIndex)
 	if f.kind == listField {
 		m.fieldIndex = m.draft.addListRow(m.fieldIndex)
@@ -399,7 +402,6 @@ func (m *model) beginEditor() tea.Cmd {
 		return nil
 	}
 	m.editor = newEditor(f, m.draft)
-	m.inserting = true
 	m.fitEditor()
 	return m.editor.widget.Focus()
 }
@@ -436,26 +438,17 @@ func (m *model) editorKey(msg tea.KeyPressMsg) tea.Cmd {
 	f := m.draft.fieldAt(m.fieldIndex)
 	switch msg.String() {
 	case "esc":
-		m.inserting = false
-		if f.adding() && m.editor.text == "" {
-			m.editor = nil // Escape opens no empty entry unless the user supplied a value.
-			m.status("")
-			m.revealField()
-		} else if !m.acceptEditor() {
-			return m.editor.widget.Blur() // Keep the invalid buffer attached to this row.
-		}
+		m.leaveEditor(f)
 		return nil
 	case "ctrl+s":
 		return m.save()
 	case "tab", "shift+tab":
-		if m.acceptEditor() {
-			if msg.String() == "shift+tab" {
-				m.moveFields("up")
-			} else if !f.adding() {
-				m.moveFields("down")
-			}
+		m.leaveEditor(f)
+		step := 1
+		if msg.String() == "shift+tab" {
+			step = -1
 		}
-		return nil
+		return m.advanceInput(step)
 	case "enter":
 		if f.kind != jsonField {
 			m.acceptEditor()
@@ -480,11 +473,18 @@ func (m *model) editorKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) acceptEditor() bool {
-	if m.editor == nil {
-		return true
+	if m.editor != nil {
+		f := m.draft.fieldAt(m.fieldIndex)
+		if err := m.commitEditor(f); err != nil {
+			m.showError(locale.Errorf("%s: invalid value: %s", "%s: неверное значение: %s", f.label(), err))
+			return false
+		}
 	}
+	return true
+}
+
+func (m *model) commitEditor(f field) error {
 	d := m.draft
-	f := d.fieldAt(m.fieldIndex)
 	var err error
 	switch f.kind {
 	case scopeField:
@@ -499,22 +499,89 @@ func (m *model) acceptEditor() bool {
 		}
 	}
 	if err != nil {
-		m.showError(locale.Errorf("%s: invalid value: %s", "%s: неверное значение: %s", f.label(), err))
-		return false
+		return err
 	}
+	delete(d.unfinished, f.inputKey())
 	d.dirty = d.changed()
 	m.editor = nil
-	m.inserting = false
 	if f.adding() {
 		m.fieldIndex++ // After inserting an entry, the existing add row moves down by one.
 	}
 	m.status("")
 	m.revealField()
-	return true
+	return nil
+}
+
+func (m *model) leaveEditor(f field) {
+	d, key := m.draft, f.inputKey()
+	if f.adding() && m.editor.text == "" {
+		delete(d.unfinished, key)
+	} else if err := m.commitEditor(f); err == nil {
+		return
+	} else {
+		if d.unfinished == nil {
+			d.unfinished = make(map[inputKey]unfinishedInput)
+		}
+		d.unfinished[key] = unfinishedInput{text: m.editor.text, cause: err, quoted: m.editor.quoted}
+	}
+	m.editor = nil
+	m.status("")
+	m.revealField()
+}
+
+func (m *model) advanceInput(step int) tea.Cmd {
+	d, row := m.draft, m.fieldIndex
+	f := d.fieldAt(row)
+	switch {
+	case f.entry() && step > 0:
+		row += d.listCount(f.list) - f.index // Skip the rest of these entries to reach Add.
+	case f.entry():
+		row -= f.index + 2
+	case f.adding() && step < 0:
+		row -= d.listCount(f.list) + 2
+	default:
+		row += step
+	}
+	if row < 0 || row >= d.fieldCount() {
+		return nil
+	}
+	m.fieldIndex = row
+	f = d.fieldAt(row)
+	if f.kind == listField || f.adding() {
+		return m.beginEditor()
+	}
+	m.revealField()
+	return nil
+}
+
+func (m *model) readyDraft() bool {
+	if m.draft == nil {
+		return false
+	}
+	if m.editor != nil {
+		f := m.draft.fieldAt(m.fieldIndex)
+		if f.adding() && m.editor.text == "" {
+			m.leaveEditor(f)
+		} else if !m.acceptEditor() {
+			return false
+		}
+	}
+	if len(m.draft.unfinished) == 0 {
+		return true
+	}
+	m.status("")
+	for row := range m.draft.fieldCount() {
+		if _, ok := m.draft.unfinished[m.draft.fieldAt(row).inputKey()]; ok {
+			m.fieldIndex = row
+			m.focusFields(true)
+			break
+		}
+	}
+	return false
 }
 
 func (m *model) save() tea.Cmd {
-	if !m.acceptEditor() || !m.draft.pending() {
+	if !m.readyDraft() || !m.draft.pending() {
 		return nil
 	}
 	cfg, err := m.draft.config()
@@ -535,7 +602,7 @@ func (m *model) save() tea.Cmd {
 }
 
 func (m *model) preview() {
-	if m.draft == nil || !m.acceptEditor() {
+	if !m.readyDraft() {
 		return
 	}
 	cfg, err := m.draft.config()
