@@ -3,11 +3,12 @@ package launchd
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 )
 
 type pathKind uint8
@@ -49,7 +50,7 @@ func validKind(kind pathKind, mode os.FileMode) bool {
 
 func (g rootGuard) check(ctx context.Context, path string, final pathKind, allowMissing bool) error {
 	if !canonicalPath(path) {
-		return fmt.Errorf("требуется канонический абсолютный путь: %q", path)
+		return locale.Errorf("a canonical absolute path is required: %q", "требуется канонический абсолютный путь: %q", path)
 	}
 	for end := 1; ; {
 		if err := ctx.Err(); err != nil {
@@ -66,25 +67,25 @@ func (g rootGuard) check(ctx context.Context, path string, final pathKind, allow
 			if isLast && allowMissing && errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
-			return filesystemError("проверка привилегированного пути", component, err)
+			return filesystemError("checking privileged path", "проверка привилегированного пути", component, err)
 		}
 		mode := info.Mode()
 		if !validKind(kind, mode) {
-			return fmt.Errorf("недопустимый тип компонента пути: %q", component)
+			return locale.Errorf("invalid path component type: %q", "недопустимый тип компонента пути: %q", component)
 		}
 		// A named daemon can own its log file. Only root can change which
 		// object the log path refers to because its parents are checked first.
 		if kind != outputFile && !hasOwner(info, 0) {
-			return fmt.Errorf("компонент пути должен принадлежать root: %q", component)
+			return locale.Errorf("path component must belong to root: %q", "компонент пути должен принадлежать root: %q", component)
 		}
 		if mode.Perm()&0022 != 0 {
-			return fmt.Errorf("компонент пути должен запрещать запись группе и другим: %q", component)
+			return locale.Errorf("path component must deny group and other write access: %q", "компонент пути должен запрещать запись группе и другим: %q", component)
 		}
 		if kind == executable && mode.Perm()&0111 == 0 {
-			return fmt.Errorf("файл не имеет права на исполнение: %q", component)
+			return locale.Errorf("file is not executable: %q", "файл не имеет права на исполнение: %q", component)
 		}
 		if err := g.acl(component); err != nil {
-			return fmt.Errorf("проверка ACL для %q: %w", component, err)
+			return locale.Errorf("checking ACL for %q: %s", "проверка ACL для %q: %s", component, err)
 		}
 		if isLast {
 			return nil

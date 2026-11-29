@@ -1,8 +1,13 @@
 package launchd
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
+
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/job"
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 )
 
 func TestProcessUIDs(t *testing.T) {
@@ -47,5 +52,49 @@ func TestPrintedSourcePath(t *testing.T) {
 				t.Errorf("printedFrom = %t, want %t", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLaunchdErrorsLocalizedWithoutSystemOperations(t *testing.T) {
+	cause := errors.New("external diagnostic")
+	probeCause := errors.New("probe diagnostic")
+	m := New("/home/user", 501)
+	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{Label: "example.job"}}
+	m.run = func(_ context.Context, _ bool, _ string, args ...string) ([]byte, error) {
+		if args[0] == "bootstrap" {
+			return nil, cause
+		}
+		return nil, probeCause
+	}
+	err := m.bootstrap(context.Background(), cfg.Scope, "gui/501", "/tmp/example.plist")
+	if !errors.Is(err, cause) || !errors.Is(err, probeCause) {
+		t.Fatal("bootstrap lost a cause")
+	}
+	for _, tc := range []struct {
+		lang locale.Language
+		want string
+	}{
+		{locale.English, "loading plist \"/tmp/example.plist\" into domain \"gui/501\": external diagnostic\nchecking domain \"gui/501\": probe diagnostic"},
+		{locale.Russian, "загрузка plist \"/tmp/example.plist\" в домен \"gui/501\": external diagnostic\nпроверка домена \"gui/501\": probe diagnostic"},
+	} {
+		if got := locale.ErrorText(tc.lang, err); got != tc.want {
+			t.Errorf("bootstrap error = %q, want %q", got, tc.want)
+		}
+	}
+
+	m.run = func(context.Context, bool, string, ...string) ([]byte, error) {
+		return []byte("unverified output"), nil
+	}
+	_, err = m.loaded(context.Background(), cfg, "gui/501", "/tmp/example.plist", true)
+	for _, tc := range []struct {
+		lang locale.Language
+		want string
+	}{
+		{locale.English, "ownership of loaded job \"gui/501/example.job\" is not confirmed by file \"/tmp/example.plist\""},
+		{locale.Russian, "принадлежность загруженного задания \"gui/501/example.job\" не подтверждена файлом \"/tmp/example.plist\""},
+	} {
+		if got := locale.ErrorText(tc.lang, err); got != tc.want {
+			t.Errorf("ownership error = %q, want %q", got, tc.want)
+		}
 	}
 }

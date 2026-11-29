@@ -8,13 +8,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/job"
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 	"github.com/charmbracelet/x/ansi"
 )
 
 const (
 	minWidth  = 50
 	minHeight = 12
-	valueCol  = 25
 )
 
 var (
@@ -35,6 +36,7 @@ var inlineStyles = func() *huh.Styles {
 	s.Focused.PrevIndicator = s.Focused.PrevIndicator.Foreground(lipgloss.Color("6"))
 	s.Focused.NextIndicator = s.Focused.NextIndicator.Foreground(lipgloss.Color("6"))
 	s.Focused.TextInput.Cursor = accent.Background(lipgloss.Color("6"))
+	s.Focused.TextInput.Placeholder = muted
 	return s
 }()
 
@@ -44,8 +46,11 @@ type layout struct {
 	left, right, rows int
 }
 
-func (g layout) width() int      { return g.right - 4 }
-func (g layout) editorRows() int { return min(7, g.rows-2) }
+func (g layout) width() int { return g.right - 4 }
+
+func (g layout) inlineWidth(f field) int {
+	return g.width() - ansi.StringWidth(f.label()) - 4 // cursor prefix and ": "
+}
 
 func (m *model) layout() layout {
 	width := max(minWidth, m.width)
@@ -58,15 +63,46 @@ func (m *model) fitEditor() {
 		return
 	}
 	g := m.layout()
-	width := g.width() - valueCol
-	f := &m.draft.fields[m.fieldIndex]
-	if f.kind == jsonField || g.width() < 43 {
+	e := m.editor
+	f := m.draft.fieldAt(m.fieldIndex)
+	width := g.inlineWidth(f)
+	stacked := width < 12
+	if e.multiline && !stacked {
+		stacked = strings.ContainsRune(e.text, '\n') || ansi.StringWidth(e.text) >= width
+	}
+	rows := 1
+	if stacked {
 		width = g.width() - 2
+		if e.multiline {
+			rows = wrappedRows(e.text, width, min(7, g.rows-2))
+		}
 	}
-	m.editor.widget.WithWidth(width)
-	if f.kind == jsonField {
-		m.editor.widget.WithHeight(g.editorRows())
+	resized := rows != e.height || stacked != e.stacked
+	e.stacked = stacked
+	if width != e.width {
+		e.widget.WithWidth(width)
+		e.width = width
 	}
+	if rows != e.height {
+		if e.multiline {
+			e.widget.WithHeight(rows)
+		}
+		e.height = rows
+	}
+	if resized {
+		m.revealField()
+	}
+}
+
+func wrappedRows(text string, width, limit int) int {
+	rows := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		rows += 1 + ansi.StringWidth(line)/width
+		if rows >= limit {
+			return limit
+		}
+	}
+	return rows
 }
 
 // supportedSize is the single size criterion for the warning view and for every
@@ -76,15 +112,16 @@ func (m *model) supportedSize() bool {
 }
 
 func (m *model) View() tea.View {
+	t := m.lang.Text
 	if !m.supportedSize() {
-		view := tea.NewView(ansi.Truncate("Нужно окно от 50 × 12", max(0, m.width), "…"))
+		view := tea.NewView(ansi.Truncate(t("Resize the window to at least 50 × 12", "Нужно окно от 50 × 12"), max(0, m.width), "…"))
 		view.AltScreen = true
 		return view
 	}
 
 	g := m.layout()
 	hasRightFocus := m.inFields || m.doc != nil
-	left := frame(fmt.Sprintf("Файлы YAML (%d)", len(m.jobs)), "● вкл · ○ выкл", m.fileLines(g), g.left, g.rows, !hasRightFocus)
+	left := frame(fmt.Sprintf(t("YAML files (%d)", "Файлы YAML (%d)"), len(m.jobs)), t("● on · ○ off", "● вкл · ○ выкл"), m.fileLines(g), g.left, g.rows, !hasRightFocus)
 	rightTitle, rightFooter, rightLines := m.rightPane(g)
 	right := frame(rightTitle, rightFooter, rightLines, g.right, g.rows, hasRightFocus)
 	help, actions := m.help()
@@ -139,7 +176,7 @@ func (m *model) fileLines(g layout) []string {
 		total, index, offset = total+1, 0, 1
 	}
 	if total == 0 {
-		return []string{muted.Render("Нет YAML-файлов"), "", "n  Новый файл"}
+		return []string{muted.Render(m.lang.Text("No YAML files", "Нет YAML-файлов")), "", m.lang.Text("n  New file", "n  Новый файл")}
 	}
 	top := max(0, min(index-g.rows+1, total-g.rows))
 	end := min(top+g.rows, total)
@@ -151,7 +188,7 @@ func (m *model) fileLines(g layout) []string {
 		}
 		if row < offset {
 			label := m.draft.base.Job.Label
-			name := "+ Черновик"
+			name := m.lang.Text("+ Draft", "+ Черновик")
 			if label != "" {
 				name = "+ " + fileName(label, g.left-13)
 			}
@@ -187,12 +224,13 @@ func (m *model) rightPane(g layout) (title, footer string, lines []string) {
 	if m.doc != nil {
 		return m.doc.title, rangeText(m.doc.top, g.rows, len(m.doc.lines)), m.doc.visible(g)
 	}
+	title = m.lang.Text("Parameters", "Параметры")
 	if m.draft == nil {
-		return "Параметры", "", []string{muted.Render("Выберите файл слева или нажмите n.")}
+		return title, "", []string{muted.Render(m.lang.Text("Select a file on the left or press n.", "Выберите файл слева или нажмите n."))}
 	}
-	title = "Параметры · " + m.draft.base.Job.Label + ".yaml"
+	title += " · " + m.draft.base.Job.Label + ".yaml"
 	if m.draft.create {
-		title = "Новый YAML"
+		title = m.lang.Text("New YAML", "Новый YAML")
 	}
 	if m.draft.pending() {
 		title += " *"
@@ -218,21 +256,21 @@ func (s fieldSize) rows() int {
 	return n
 }
 
-func (m *model) fieldSize(i int, g layout) fieldSize {
-	f := &m.draft.fields[i]
-	n := max(1, len(f.lines))
-	if i == m.fieldIndex && m.editor != nil && f.kind == jsonField {
-		n = g.editorRows()
+func (m *model) fieldSize(i int, f field, g layout) fieldSize {
+	if i == m.fieldIndex && m.editor != nil {
+		return fieldSize{values: m.editor.height, section: f.section != "", stacked: m.editor.stacked}
 	}
-	return fieldSize{values: n, section: f.section != "", stacked: n > 1 || g.width() < 43}
+	n := max(1, len(f.lines))
+	stacked := n > 1 || (f.kind != addArgumentField && g.inlineWidth(f) < 12)
+	return fieldSize{values: n, section: f.section != "", stacked: stacked}
 }
 
 func (m *model) fieldBounds(g layout) (start, end, total int) {
 	if m.draft == nil {
 		return 0, 0, 0
 	}
-	for i := range m.draft.fields {
-		next := total + m.fieldSize(i, g).rows()
+	for i := range m.draft.fieldCount() {
+		next := total + m.fieldSize(i, m.draft.fieldAt(i), g).rows()
 		if i == m.fieldIndex {
 			start, end = total, next
 		}
@@ -263,9 +301,9 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 	end := min(top+g.rows, total)
 	lines := make([]string, 0, end-top)
 	offset := 0
-	for i := range m.draft.fields {
-		f := &m.draft.fields[i]
-		size := m.fieldSize(i, g)
+	for i := range m.draft.fieldCount() {
+		f := m.draft.fieldAt(i)
+		size := m.fieldSize(i, f, g)
 		start := offset
 		offset += size.rows()
 		if offset <= top {
@@ -301,28 +339,34 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 			case f.lines != nil:
 				value = accent.Render(safeText(f.lines[y]))
 			default:
-				value = safeText(f.display(m.draft))
-				if value == "—" || f.locked(m.draft) {
+				text, dim := f.display(m.draft)
+				if dim && text == f.placeholder && text != "" {
+					text = m.lang.Text("e.g. ", "например, ") + text
+				}
+				value = safeText(text)
+				if dim || f.locked(m.draft) {
 					value = muted.Render(value)
-				} else if f.kind == jsonField || f.kind == scopeField {
+				} else if f.kind == jsonField || f.kind == scopeField || f.kind == argumentField {
 					value = accent.Render(value)
 				}
 			}
 			if size.stacked {
 				lines = append(lines, "  "+value)
+			} else if f.kind == addArgumentField && editLines == nil {
+				lines = append(lines, label)
 			} else {
-				lines = append(lines, label+strings.Repeat(" ", valueCol-ansi.StringWidth(label))+value)
+				lines = append(lines, label+muted.Render(": ")+value)
 			}
 		}
 	}
 	return lines, rangeText(top, g.rows, total)
 }
 
-func (m *model) fieldLabel(i int, f *field) string {
+func (m *model) fieldLabel(i int, f field) string {
 	if m.inFields && m.fieldIndex == i {
-		return accent.Bold(true).Render("▸ " + f.name)
+		return accent.Bold(true).Render("▸ " + f.label())
 	}
-	name := f.name
+	name := f.label()
 	if f.locked(m.draft) {
 		name = muted.Render(name)
 	}
@@ -337,42 +381,76 @@ func rangeText(top, rows, total int) string {
 }
 
 func (m *model) statusLine() (string, lipgloss.Style) {
+	t := m.lang.Text
 	switch {
 	case m.busy:
-		return "Выполняю операцию…", muted
+		return t("Working…", "Выполняю операцию…"), muted
 	case m.problem != nil:
-		text := statusText.Replace(safeText(m.problem.Error()))
+		text := statusText.Replace(safeText(locale.ErrorText(m.lang, m.problem)))
 		if m.editor == nil && m.doc == nil {
-			const details = "! детали · "
-			return details + text, failure
+			return t("! details · ", "! детали · ") + text, failure
 		}
 		return text, failure
 	case m.notice != "":
 		return m.notice, accent
 	case m.inFields && m.doc == nil && m.draft != nil:
-		return m.draft.fields[m.fieldIndex].hint, muted
+		return m.fieldHint(m.draft.fieldAt(m.fieldIndex)), muted
 	default:
 		return "", muted
 	}
 }
 
+func (m *model) fieldHint(f field) string {
+	t := m.lang.Text
+	if m.editor != nil && m.editor.quoted {
+		return t("This value contains special characters. Edit it as a quoted string.", "В значении есть специальные символы. Редактируйте строку в кавычках.")
+	}
+	if f.kind == addArgumentField && f.locked(m.draft) {
+		return t("Enter the executable path first.", "Сначала укажите путь к программе.")
+	}
+	if f.kind != scopeField {
+		return f.hint
+	}
+	scope := m.draft.base.Scope
+	if m.editor != nil {
+		scope = m.editor.scope
+	}
+	switch scope {
+	case job.UserAgent:
+		return t("user-agent: your GUI session. No sudo.", "user-agent: ваш GUI-сеанс. Без sudo.")
+	case job.GlobalAgent:
+		return t("global-agent: all GUI sessions. Requires sudo.", "global-agent: все GUI-сеансы. Нужен sudo.")
+	default:
+		return t("daemon: system domain. Requires sudo.", "daemon: системный домен. Нужен sudo.")
+	}
+}
+
 func (m *model) help() (string, string) {
+	t := m.lang.Text
 	switch {
 	case m.confirm != nil:
-		return "y подтвердить · n / Esc отменить", "↑↓ / PgUp / PgDn прокрутить"
+		return t("y confirm · n / Esc cancel", "y подтвердить · n / Esc отменить"), t("↑↓ / PgUp / PgDn scroll", "↑↓ / PgUp / PgDn прокрутить")
 	case m.doc != nil:
-		return "Esc назад · ↑↓ прокрутить · PgUp / PgDn страница", "←→ горизонтальная прокрутка plist"
+		return t("Esc back · ↑↓ / PgUp / PgDn scroll", "Esc назад · ↑↓ / PgUp / PgDn прокрутить"), t("←→ scroll plist horizontally", "←→ горизонтальная прокрутка plist")
 	case m.editor != nil:
-		if m.draft.fields[m.fieldIndex].kind == jsonField {
-			return "Enter новая строка · Tab принять · Ctrl+F формат", "Ctrl+S сохранить YAML · Esc отменить поле"
+		keys := t("Ctrl+S save YAML · Esc cancel input", "Ctrl+S сохранить YAML · Esc отменить ввод")
+		f := m.draft.fieldAt(m.fieldIndex)
+		switch {
+		case f.kind == scopeField:
+			return t("←→ change Scope · Enter accept", "←→ сменить область · Enter принять"), keys
+		case f.kind == jsonField:
+			return t("Enter newline · Tab accept · Ctrl+F format", "Enter новая строка · Tab принять · Ctrl+F формат"), keys
+		case m.editor.multiline:
+			return t("Enter accept · Alt+Enter newline · Tab next", "Enter принять · Alt+Enter новая строка · Tab дальше"), keys
+		default:
+			return t("Enter accept · Tab accept and advance", "Enter принять · Tab принять и дальше"), keys
 		}
-		return "Enter принять · Tab принять и дальше", "Ctrl+S сохранить YAML · Esc отменить поле"
 	default:
-		const navigation = "Tab панели · ↑↓ выбор · Enter править"
+		navigation := t("Tab switch pane · ↑↓ select · Enter edit", "Tab панели · ↑↓ выбор · Enter править")
 		if m.draft.pending() {
-			return navigation, "Ctrl+S сохранить · x сбросить · p plist"
+			return navigation, t("Ctrl+S save · x discard · p plist", "Ctrl+S сохранить · x сбросить · p plist")
 		}
-		return navigation + " · n новый", "p plist · e применить · d отключить · r обновить · q"
+		return navigation + t(" · n new", " · n новый"), t("p plist · e apply · d disable · r reload · q", "p plist · e применить · d отключить · r обновить · q")
 	}
 }
 

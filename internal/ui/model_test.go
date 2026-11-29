@@ -10,22 +10,32 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/job"
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 	"github.com/charmbracelet/x/ansi"
 )
 
 type testManager struct {
 	calls   int
 	enabled bool
+	cfg     job.Config
 	err     error
 }
 
 func (*testManager) Target(cfg job.Config) (string, error) {
-	return filepath.Join("/test/Library/LaunchAgents", cfg.Job.Label+".plist"), nil
+	dir := "/test/Library/LaunchAgents"
+	switch cfg.Scope {
+	case job.UserAgent:
+		dir = "/test/home/Library/LaunchAgents"
+	case job.Daemon:
+		dir = "/test/Library/LaunchDaemons"
+	}
+	return filepath.Join(dir, cfg.Job.Label+".plist"), nil
 }
 
-func (m *testManager) Apply(_ context.Context, _ job.Config, enable bool) error {
+func (m *testManager) Apply(_ context.Context, cfg job.Config, enable bool) error {
 	m.calls++
 	m.enabled = enable
+	m.cfg = cfg
 	return m.err
 }
 
@@ -41,7 +51,7 @@ func TestToggleStoresOnlySuccessfulOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := new(testManager)
-	m := New(context.Background(), store, manager, 501).(*model)
+	m := New(context.Background(), store, manager, 501, locale.Russian).(*model)
 	m.Update(m.Init()())
 	check := func(enabled bool, calls int) {
 		t.Helper()
@@ -84,9 +94,11 @@ func TestToggleStoresOnlySuccessfulOperations(t *testing.T) {
 	}
 }
 
-func TestFormDecodesStructuredValuesWithoutShellSplitting(t *testing.T) {
-	d := newDraft(job.Config{Scope: job.Daemon, Job: job.Job{Label: "com.example.event", UserName: "_www"}}, true)
-	d.argv = `["/usr/bin/true","x y","", "a\nb"]`
+func TestFormDecodesStructuredValues(t *testing.T) {
+	d := newDraft(job.Config{Scope: job.Daemon, Job: job.Job{
+		Label: "com.example.event", UserName: "_www",
+		ProgramArguments: []string{"/usr/bin/true", "x y", "", "a\nb"},
+	}}, true, locale.English)
 	d.env = `{"VAR":"one value"}`
 	d.calendar = `[{"Hour":0},{"Weekday":7}]`
 	d.keepAlive = `{"SuccessfulExit":false}`
@@ -126,6 +138,21 @@ func paste(m *model, s string) {
 	m.Update(tea.PasteMsg{Content: s})
 }
 
+func focusField(t *testing.T, m *model, label string) {
+	t.Helper()
+	if !m.inFields {
+		special(m, tea.KeyTab)
+	}
+	special(m, tea.KeyHome)
+	for range m.draft.fieldCount() {
+		if m.draft.fieldAt(m.fieldIndex).label() == label {
+			return
+		}
+		special(m, tea.KeyDown)
+	}
+	t.Fatalf("field %q was not reachable", label)
+}
+
 func TestCreateYAMLFromInlineEditors(t *testing.T) {
 	store := job.NewStore(t.TempDir(), "")
 	seed := job.Config{Scope: job.UserAgent, Job: job.Job{Label: "com.e.first", ProgramArguments: []string{"/usr/bin/true"}}}
@@ -133,7 +160,7 @@ func TestCreateYAMLFromInlineEditors(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := new(testManager)
-	m := New(t.Context(), store, manager, 501).(*model)
+	m := New(t.Context(), store, manager, 501, locale.Russian).(*model)
 	m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
 	m.Update(m.Init()())
 
@@ -151,23 +178,38 @@ func TestCreateYAMLFromInlineEditors(t *testing.T) {
 	special(m, tea.KeyTab)
 
 	special(m, tea.KeyEnter)
-	paste(m, `["/usr/bin/true"`)
+	paste(m, "relative/path")
 	if cmd := control(m, 's'); cmd != nil || m.editor == nil {
-		t.Fatal("invalid JSON closed the editor or scheduled a write")
+		t.Fatal("relative executable path closed the editor or scheduled a write")
 	}
 	if !strings.Contains(m.View().Content, "ProgramArguments:") {
-		t.Fatal("invalid JSON did not identify the field")
+		t.Fatal("invalid executable did not identify the field")
+	}
+	special(m, tea.KeyEsc)
+	special(m, tea.KeyEnter)
+	paste(m, "/usr/bin/true")
+	special(m, tea.KeyTab)
+	special(m, tea.KeyEnter)
+	arg := `  ["two words"] $HOME  `
+	paste(m, arg)
+	special(m, tea.KeyEnter)
+	special(m, tea.KeyEnter)
+	special(m, tea.KeyEnter) // An explicitly empty argument.
+
+	focusField(t, m, "EnvironmentVariables")
+	special(m, tea.KeyEnter)
+	paste(m, "{")
+	if cmd := control(m, 's'); cmd != nil || m.editor == nil || !strings.Contains(m.View().Content, "EnvironmentVariables:") {
+		t.Fatal("invalid JSON closed the editor, scheduled a write or did not identify the field")
 	}
 	special(m, tea.KeyEnter)
 	if !strings.Contains(m.editor.text, "\n") {
 		t.Fatal("Enter did not insert a newline in a JSON field")
 	}
-	paste(m, `,"two words",""]`)
+	paste(m, `"VAR":"one value"}`)
 	control(m, 'f')
-	for _, line := range []string{`"/usr/bin/true",`, `"two words",`, `""`} {
-		if !strings.Contains(ansi.Strip(m.View().Content), "    "+line) {
-			t.Fatalf("formatted editor is missing a separate row for %q", line)
-		}
+	if !strings.Contains(ansi.Strip(m.View().Content), `    "VAR": "one value"`) {
+		t.Fatal("formatted JSON did not show the key on its own indented row")
 	}
 	special(m, tea.KeyTab)
 	press(m, 'e')
@@ -188,8 +230,9 @@ func TestCreateYAMLFromInlineEditors(t *testing.T) {
 		t.Fatalf("saved jobs = %+v, err = %v", list, err)
 	}
 	got, ok := m.selected()
-	wantArgs := []string{"/usr/bin/true", "two words", ""}
-	if !ok || got.Job.Label != "com.example.edited" || got.Enabled || got.Scope != job.Daemon || !reflect.DeepEqual(got.Job.ProgramArguments, wantArgs) {
+	wantArgs := []string{"/usr/bin/true", arg, ""}
+	if !ok || got.Job.Label != "com.example.edited" || got.Enabled || got.Scope != job.Daemon ||
+		!reflect.DeepEqual(got.Job.ProgramArguments, wantArgs) || got.Job.EnvironmentVariables["VAR"] != "one value" {
 		t.Fatalf("saved and selected wrong job: %+v", got)
 	}
 	if manager.calls != 0 {
@@ -210,7 +253,7 @@ func TestDirtyDraftStaysSelectedUntilDiscarded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m := New(t.Context(), store, new(testManager), 501).(*model)
+	m := New(t.Context(), store, new(testManager), 501, locale.Russian).(*model)
 	m.Update(m.Init()())
 	press(m, 'n')
 	paste(m, "com.example.unsaved")
@@ -234,7 +277,7 @@ func TestDirtyDraftStaysSelectedUntilDiscarded(t *testing.T) {
 }
 
 func TestNarrowViewportRetainsFileListAndLastFields(t *testing.T) {
-	m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501).(*model)
+	m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501, locale.Russian).(*model)
 	m.Update(loaded{jobs: []job.Config{{Scope: job.UserAgent, Job: job.Job{Label: "com.example.job", ProgramArguments: []string{"/usr/bin/true"}}}}})
 	m.Update(tea.WindowSizeMsg{Width: 56, Height: 14})
 	special(m, tea.KeyTab)
@@ -265,16 +308,13 @@ func TestRunAtLoadRoundTripTracksRealChanges(t *testing.T) {
 		}
 	}
 	newModel := func() *model {
-		m := New(t.Context(), store, new(testManager), 501).(*model)
+		m := New(t.Context(), store, new(testManager), 501, locale.Russian).(*model)
 		m.Update(m.Init()())
 		return m
 	}
 
 	clean := newModel()
-	special(clean, tea.KeyTab)
-	for range 5 {
-		special(clean, tea.KeyDown)
-	}
+	focusField(t, clean, "RunAtLoad")
 	special(clean, tea.KeyEnter)
 	if !clean.draft.pending() || !clean.draft.base.Job.RunAtLoad {
 		t.Fatal("the first RunAtLoad toggle did not mark the draft")
@@ -298,10 +338,7 @@ func TestRunAtLoadRoundTripTracksRealChanges(t *testing.T) {
 	}
 
 	dirty := newModel()
-	special(dirty, tea.KeyTab)
-	for range 4 {
-		special(dirty, tea.KeyDown)
-	}
+	focusField(t, dirty, "StartInterval")
 	special(dirty, tea.KeyEnter)
 	paste(dirty, "60")
 	special(dirty, tea.KeyTab)
@@ -330,7 +367,7 @@ func TestTinyWindowBlocksConfirmationsOnBothAxes(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := new(testManager)
-	m := New(t.Context(), store, manager, 501).(*model)
+	m := New(t.Context(), store, manager, 501, locale.Russian).(*model)
 	m.Update(m.Init()())
 	for _, size := range []tea.WindowSizeMsg{{Width: 49, Height: 24}, {Width: 80, Height: 11}} {
 		press(m, 'e')
@@ -363,5 +400,285 @@ func TestTinyWindowBlocksConfirmationsOnBothAxes(t *testing.T) {
 	press(m, 'e')
 	if m.confirm == nil || !strings.Contains(m.View().Content, "Установить или обновить") {
 		t.Fatal("the confirmation must reopen visibly after an explicit e at a supported size")
+	}
+}
+
+func TestSavedScopeMoveRetiresOnlyTheOldJob(t *testing.T) {
+	for _, tt := range []struct {
+		from, to job.Scope
+		enabled  bool
+	}{
+		{job.UserAgent, job.GlobalAgent, true},
+		{job.Daemon, job.GlobalAgent, false},
+	} {
+		t.Run(string(tt.from), func(t *testing.T) {
+			store := job.NewStore(t.TempDir(), "")
+			cfg := job.Config{Scope: tt.from, Enabled: tt.enabled, Job: job.Job{
+				Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"},
+			}}
+			if tt.from == job.Daemon {
+				cfg.Job.UserName, cfg.Job.GroupName = "_www", "_www"
+			}
+			if err := store.Save(cfg, true); err != nil {
+				t.Fatal(err)
+			}
+			manager := new(testManager)
+			m := New(t.Context(), store, manager, 501, locale.English).(*model)
+			m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+			m.Update(m.Init()())
+			stale := New(t.Context(), store, manager, 501, locale.English).(*model)
+			stale.Update(stale.Init()())
+
+			focusField(t, m, "Scope")
+			special(m, tea.KeyEnter)
+			if tt.from == job.Daemon {
+				special(m, tea.KeyLeft)
+			} else {
+				special(m, tea.KeyRight)
+			}
+			special(m, tea.KeyEnter)
+			focusField(t, m, "WorkingDirectory")
+			special(m, tea.KeyEnter)
+			paste(m, "/private/tmp")
+			special(m, tea.KeyEnter)
+
+			read := func() job.Config {
+				t.Helper()
+				list, err := store.List()
+				if err != nil || len(list) != 1 {
+					t.Fatalf("jobs = %+v, err = %v", list, err)
+				}
+				return list[0]
+			}
+			confirm := func() tea.Msg {
+				t.Helper()
+				calls := manager.calls
+				cmd := press(m, 'y')
+				if cmd == nil {
+					t.Fatal("confirmation did not schedule an operation")
+				}
+				if tt.from != job.UserAgent {
+					if manager.calls != calls {
+						t.Fatal("old job was touched before authentication")
+					}
+					// Simulate successful sudo without running it.
+					_, cmd = m.Update(authenticated{})
+					if cmd == nil {
+						t.Fatal("sudo response did not schedule the move")
+					}
+				}
+				return cmd()
+			}
+			if cmd := control(m, 's'); cmd != nil {
+				t.Fatal("Ctrl+S scheduled a move without confirmation")
+			}
+			view := ansi.Strip(m.View().Content)
+			for _, text := range []string{string(tt.from) + " → " + string(tt.to), "Save the new Scope disabled", "From:", "To:"} {
+				if !strings.Contains(view, text) {
+					t.Fatalf("confirmation missing %q:\n%s", text, view)
+				}
+			}
+			special(m, tea.KeyEsc)
+			if got := read(); !reflect.DeepEqual(got, cfg) || manager.calls != 0 {
+				t.Fatalf("cancelling the move changed state: %+v, calls %d", got, manager.calls)
+			}
+			manager.err = errors.New("retirement refused")
+			control(m, 's')
+			m.Update(confirm())
+			if got := read(); !reflect.DeepEqual(got, cfg) || !m.draft.pending() || !strings.Contains(m.View().Content, "retirement refused") {
+				t.Fatalf("failed scope move changed state or lost the draft: %+v, %v", got, m.problem)
+			}
+			manager.err = nil
+			control(m, 's')
+			_, reload := m.Update(confirm())
+			if reload == nil {
+				t.Fatalf("scope move did not save: %v", m.problem)
+			}
+			m.Update(reload())
+			got := read()
+			if got.Scope != tt.to || got.Enabled || got.Job.Label != cfg.Job.Label || got.Job.WorkingDirectory != "/private/tmp" ||
+				got.Job.UserName != "" || got.Job.GroupName != "" {
+				t.Fatalf("moved job = %+v", got)
+			}
+			if manager.calls != 2 || manager.enabled || !reflect.DeepEqual(manager.cfg, cfg) {
+				t.Fatalf("move should only disable the original job: %+v, calls %d", manager.cfg, manager.calls)
+			}
+			if tt.from == job.UserAgent {
+				press(stale, 'e')
+				stale.Update(press(stale, 'y')())
+				if manager.calls != 2 || stale.problem == nil {
+					t.Fatal("a stale TUI could still apply the retired scope")
+				}
+			}
+			press(m, 'e')
+			if !strings.Contains(m.View().Content, "/test/Library/LaunchAgents/com.example.task.plist") {
+				t.Fatal("apply did not use the new target")
+			}
+		})
+	}
+}
+
+func TestInlineValidationUsesSelectedLanguage(t *testing.T) {
+	for _, tt := range []struct {
+		lang  locale.Language
+		label string
+		path  string
+	}{
+		{locale.English, "reverse-DNS identifier", "absolute path"},
+		{locale.Russian, "идентификатор reverse-DNS", "абсолютный путь"},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501, tt.lang).(*model)
+			m.busy = false
+			m.draft = newDraft(job.Config{Scope: job.UserAgent, Job: job.Job{Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"}}}, true, tt.lang)
+			m.inFields = true
+			for _, item := range []struct {
+				field, input, want string
+			}{
+				{"Label", "invalid", tt.label},
+				{"ProgramArguments", "relative", tt.path},
+			} {
+				focusField(t, m, item.field)
+				m.beginEditor()
+				m.editor.text = item.input
+				if m.acceptEditor() || !strings.Contains(locale.ErrorText(tt.lang, m.problem), item.want) {
+					t.Fatalf("%s: error = %v", item.field, m.problem)
+				}
+				m.editor = nil
+			}
+		})
+	}
+}
+
+func TestLocalizedValidationAndStaleMove(t *testing.T) {
+	for _, tt := range []struct {
+		lang     locale.Language
+		label    string
+		path     string
+		conflict string
+	}{
+		{locale.English, "reverse-DNS identifier", "absolute path", "job changed on disk"},
+		{locale.Russian, "идентификатор reverse-DNS", "абсолютный путь", "задание на диске изменилось"},
+	} {
+		t.Run(tt.label, func(t *testing.T) {
+			store := job.NewStore(t.TempDir(), "")
+			cfg := job.Config{Scope: job.UserAgent, Job: job.Job{Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"}}}
+			if err := store.Save(cfg, true); err != nil {
+				t.Fatal(err)
+			}
+			manager := new(testManager)
+			m := New(t.Context(), store, manager, 501, tt.lang).(*model)
+			m.Update(m.Init()())
+			for _, item := range []struct {
+				err  error
+				want string
+			}{
+				{job.ValidateLabel("bad"), tt.label},
+				{job.ValidatePath("relative"), tt.path},
+			} {
+				m.showError(item.err)
+				if text := locale.ErrorText(tt.lang, m.problem); !strings.Contains(text, item.want) {
+					t.Fatalf("validation error = %q, want %q", text, item.want)
+				}
+			}
+			m.draft.base.Scope = job.GlobalAgent
+			m.draft.dirty = true
+			current := cfg
+			current.Job.WorkingDirectory = "/tmp"
+			if err := store.Save(current, false); err != nil {
+				t.Fatal(err)
+			}
+			control(m, 's')
+			cmd := press(m, 'y')
+			if cmd == nil {
+				t.Fatal("move confirmation did not schedule an operation")
+			}
+			m.Update(cmd())
+			if manager.calls != 0 || m.problem == nil || !strings.Contains(locale.ErrorText(tt.lang, m.problem), tt.conflict) {
+				t.Fatalf("stale move: calls=%d, error=%v", manager.calls, m.problem)
+			}
+			press(m, '!')
+			if !strings.Contains(m.View().Content, tt.conflict) {
+				t.Fatal("localized error details not displayed")
+			}
+		})
+	}
+}
+
+func TestEmptyEditorIsCompactAndLocalized(t *testing.T) {
+	for _, tt := range []struct {
+		lang                        locale.Language
+		left, right, schedule, hint string
+	}{
+		{locale.English, "YAML files", "Parameters", "SCHEDULE AND TRIGGERS", "JSON object of string variables"},
+		{locale.Russian, "Файлы YAML", "Параметры", "РАСПИСАНИЕ И ТРИГГЕРЫ", "JSON-словарь строковых переменных"},
+	} {
+		t.Run(tt.left, func(t *testing.T) {
+			m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501, tt.lang).(*model)
+			m.Update(tea.WindowSizeMsg{Width: 108, Height: 30})
+			m.Update(loaded{jobs: []job.Config{{Scope: job.UserAgent, Job: job.Job{
+				Label: "com.example.job", ProgramArguments: []string{"/usr/bin/true"},
+			}}}})
+			focusField(t, m, "EnvironmentVariables")
+			special(m, tea.KeyEnter)
+			view := ansi.Strip(m.View().Content)
+			for _, text := range []string{tt.left, tt.right, tt.hint} {
+				if !strings.Contains(view, text) {
+					t.Fatalf("localized editor missing %q:\n%s", text, view)
+				}
+			}
+			_, fields, ok := strings.Cut(view, "EnvironmentVariables: ")
+			row, rest, _ := strings.Cut(fields, "\n")
+			next, _, _ := strings.Cut(rest, "\n")
+			if !ok || !strings.Contains(row, `{"LANG":"en_US.UTF-8"}`) || !strings.Contains(next, tt.schedule) {
+				t.Fatalf("editor must show its placeholder inline with no empty rows:\n%s", view)
+			}
+			if cmd := control(m, 's'); cmd != nil {
+				t.Fatal("an untouched placeholder changed YAML")
+			}
+		})
+	}
+}
+
+func TestArgumentEditingPreservesSpecialValuesAndOrder(t *testing.T) {
+	store := job.NewStore(t.TempDir(), "")
+	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{
+		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true", "existing\tvalue\r", "to delete"},
+	}}
+	if err := store.Save(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	m := New(t.Context(), store, new(testManager), 501, locale.English).(*model)
+	m.Update(m.Init()())
+	focusField(t, m, "[1]")
+	special(m, tea.KeyEnter)
+	special(m, tea.KeyEnter)
+	if cmd := control(m, 's'); cmd != nil {
+		t.Fatal("opening and accepting a special value changed it")
+	}
+	focusField(t, m, "[2]")
+	special(m, tea.KeyDelete)
+	focusField(t, m, "+ Add argument")
+	special(m, tea.KeyEnter)
+	paste(m, "new\tvalue\r")
+	special(m, tea.KeyEnter)
+	special(m, tea.KeyEnter)
+	paste(m, "one")
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt})
+	paste(m, "two")
+	special(m, tea.KeyEnter)
+	cmd := control(m, 's')
+	if cmd == nil {
+		t.Fatalf("save not scheduled: %v", m.problem)
+	}
+	_, reload := m.Update(cmd())
+	if reload == nil {
+		t.Fatalf("arguments not saved: %v", m.problem)
+	}
+	m.Update(reload())
+	got, _ := m.selected()
+	want := []string{"/usr/bin/true", "existing\tvalue\r", "new\tvalue\r", "one\ntwo"}
+	if !reflect.DeepEqual(got.Job.ProgramArguments, want) {
+		t.Fatalf("saved argv = %#v, want %#v", got.Job.ProgramArguments, want)
 	}
 }

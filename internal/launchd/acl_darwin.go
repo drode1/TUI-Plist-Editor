@@ -1,9 +1,10 @@
 package launchd
 
 import (
-	"errors"
 	"syscall"
 	"unsafe"
+
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 )
 
 // getattrlist(2) reports errors that ls -e may treat as an empty ACL. Only an
@@ -36,10 +37,10 @@ func checkACL(path string) error {
 		return errno
 	}
 	if reply.length != 0 {
-		return errors.New("обнаружен расширенный ACL")
+		return locale.Errorf("extended ACL detected", "обнаружен расширенный ACL")
 	}
 	if reply.size != uint32(unsafe.Sizeof(reply)) || reply.offset != 8 {
-		return errors.New("неожиданный формат ответа getattrlist")
+		return locale.Errorf("unexpected getattrlist response format", "неожиданный формат ответа getattrlist")
 	}
 	return nil
 }

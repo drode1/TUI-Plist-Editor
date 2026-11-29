@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/job"
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 )
 
 const maxPlistSize = 8 << 20
@@ -50,10 +50,10 @@ func (m *Manager) Target(cfg job.Config) (string, error) {
 	switch cfg.Scope {
 	case job.UserAgent:
 		if !canonicalPath(m.home) || strings.ContainsAny(m.home, "\r\n") {
-			return "", fmt.Errorf("неподходящий путь домашнего каталога: %q", m.home)
+			return "", locale.Errorf("invalid home directory path: %q", "неподходящий путь домашнего каталога: %q", m.home)
 		}
 		if m.uid < 0 || uint64(m.uid) >= 1<<32-1 {
-			return "", fmt.Errorf("недопустимый UID: %d", m.uid)
+			return "", locale.Errorf("invalid UID: %d", "недопустимый UID: %d", m.uid)
 		}
 		dir = filepath.Join(m.home, "Library", "LaunchAgents")
 	case job.GlobalAgent:
@@ -66,7 +66,7 @@ func (m *Manager) Target(cfg job.Config) (string, error) {
 
 func (m *Manager) Apply(ctx context.Context, cfg job.Config, enable bool) error {
 	if runtime.GOOS != "darwin" {
-		return errors.New("операции launchd доступны только в macOS")
+		return locale.Errorf("launchd operations are only available on macOS", "операции launchd доступны только в macOS")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -88,7 +88,7 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 			return err
 		}
 		if len(data) > maxPlistSize {
-			return errors.New("сгенерированный plist превышает 8 МиБ")
+			return locale.Errorf("generated plist exceeds 8 MiB", "сгенерированный plist превышает 8 МиБ")
 		}
 		switch cfg.Scope {
 		case job.Daemon:
@@ -135,22 +135,22 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 		// Re-check ownership at mutation time, including services that may have just loaded.
 		for i, domain := range domains {
 			if err := unchanged(target, before); err != nil {
-				return fmt.Errorf("выгрузка остановлена после обработки %d из %d доменов: %w", i, len(domains), err)
+				return locale.Errorf("unloading stopped after processing %d of %d domains: %s", "выгрузка остановлена после обработки %d из %d доменов: %s", i, len(domains), err)
 			}
 			if err := m.bootout(ctx, cfg, domain, target); err != nil {
-				return fmt.Errorf("обработано %d из %d доменов, plist не изменён: %w", i, len(domains), err)
+				return locale.Errorf("processed %d of %d domains, plist was not changed: %s", "обработано %d из %d доменов, plist не изменён: %s", i, len(domains), err)
 			}
 		}
 	}
 	if err := unchanged(target, before); err != nil {
-		return fmt.Errorf("plist не изменён приложением после обработки доменов: %w", err)
+		return locale.Errorf("plist was not changed by the application after processing domains: %s", "plist не изменён приложением после обработки доменов: %s", err)
 	}
 	if !enable {
 		if current == nil {
 			return nil
 		}
 		if err := m.remove(ctx, cfg.Scope, target); err != nil {
-			return fmt.Errorf("задание выгружено из проверенных доменов, удаление plist не подтверждено: %w", err)
+			return locale.Errorf("job unloaded from checked domains, plist removal was not confirmed: %s", "задание выгружено из проверенных доменов, удаление plist не подтверждено: %s", err)
 		}
 		return nil
 	}
@@ -160,7 +160,7 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 			if current == nil {
 				return m.freshFailure(ctx, cfg, target, domains, data, err)
 			}
-			return fmt.Errorf("задание выгружено из проверенных доменов, замена plist не подтверждена: %w", err)
+			return locale.Errorf("job unloaded from checked domains, plist replacement was not confirmed: %s", "задание выгружено из проверенных доменов, замена plist не подтверждена: %s", err)
 		}
 	}
 	for i, domain := range domains {
@@ -168,7 +168,7 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 			if current == nil {
 				return m.freshFailure(ctx, cfg, target, domains, data, err)
 			}
-			return fmt.Errorf("новый plist установлен и может загрузиться автоматически. Обработано %d из %d доменов, повторите применение: %w", i, len(domains), err)
+			return locale.Errorf("new plist installed and may load automatically. Processed %d of %d domains, apply again: %s", "новый plist установлен и может загрузиться автоматически. Обработано %d из %d доменов, повторите применение: %s", i, len(domains), err)
 		}
 	}
 	return nil
@@ -187,7 +187,7 @@ func (m *Manager) checkDaemon(ctx context.Context, j job.Job) error {
 	}
 	if j.WorkingDirectory != "" {
 		if err := m.rootPath(ctx, j.WorkingDirectory, directory, false); err != nil {
-			return fmt.Errorf("WorkingDirectory: %w", err)
+			return locale.Errorf("WorkingDirectory: %s", "WorkingDirectory: %s", err)
 		}
 	}
 	for _, output := range [...]struct{ name, path string }{
@@ -196,7 +196,7 @@ func (m *Manager) checkDaemon(ctx context.Context, j job.Job) error {
 	} {
 		if output.path != "" {
 			if err := m.rootPath(ctx, output.path, outputFile, true); err != nil {
-				return fmt.Errorf("%s: %w", output.name, err)
+				return locale.Errorf("%s: %s", "%s: %s", output.name, err)
 			}
 		}
 	}
@@ -208,14 +208,14 @@ func (m *Manager) checkDaemon(ctx context.Context, j job.Job) error {
 	}{{"WatchPaths", j.WatchPaths}, {"QueueDirectories", j.QueueDirectories}} {
 		for i, path := range trigger.paths {
 			if err := m.rootPath(ctx, path, fileOrDirectory, true); err != nil {
-				return fmt.Errorf("%s[%d]: %w", trigger.name, i, err)
+				return locale.Errorf("%s[%d]: %s", "%s[%d]: %s", trigger.name, i, err)
 			}
 		}
 	}
 	if j.KeepAlive != nil && j.KeepAlive.Conditions != nil {
 		for path := range j.KeepAlive.Conditions.PathState {
 			if err := m.rootPath(ctx, path, fileOrDirectory, true); err != nil {
-				return fmt.Errorf("KeepAlive.PathState[%q]: %w", path, err)
+				return locale.Errorf("KeepAlive.PathState[%q]: %s", "KeepAlive.PathState[%q]: %s", path, err)
 			}
 		}
 	}
@@ -225,7 +225,7 @@ func (m *Manager) checkDaemon(ctx context.Context, j job.Job) error {
 // checkProgram verifies the executable that an installed plist will run.
 func (m *Manager) checkProgram(ctx context.Context, path string) error {
 	if err := m.rootPath(ctx, path, executable, false); err != nil {
-		return fmt.Errorf("ProgramArguments[0]: %w", err)
+		return locale.Errorf("ProgramArguments[0]: %s", "ProgramArguments[0]: %s", err)
 	}
 	return nil
 }
@@ -241,35 +241,35 @@ func (m *Manager) inspect(cfg job.Config, target string) (*installedPlist, error
 		return nil, nil
 	}
 	if err != nil {
-		return nil, filesystemError("проверка plist", target, err)
+		return nil, filesystemError("checking plist", "проверка plist", target, err)
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
-		return nil, fmt.Errorf("нельзя изменить plist с небезопасным типом или правами: %q", target)
+		return nil, locale.Errorf("cannot change plist with unsafe type or permissions: %q", "нельзя изменить plist с небезопасным типом или правами: %q", target)
 	}
 	if cfg.Scope == job.UserAgent && !hasOwner(info, uint32(m.uid)) {
-		return nil, fmt.Errorf("plist принадлежит другому пользователю: %q", target)
+		return nil, locale.Errorf("plist belongs to another user: %q", "plist принадлежит другому пользователю: %q", target)
 	}
 	if info.Size() > maxPlistSize {
-		return nil, fmt.Errorf("слишком большой plist для проверки принадлежности: %q", target)
+		return nil, locale.Errorf("plist is too large for ownership verification: %q", "слишком большой plist для проверки принадлежности: %q", target)
 	}
 	f, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, filesystemError("открытие plist", target, err)
+		return nil, filesystemError("opening plist", "открытие plist", target, err)
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil {
-		return nil, filesystemError("проверка открытого plist", target, err)
+		return nil, filesystemError("checking open plist", "проверка открытого plist", target, err)
 	}
 	if !sameSnapshot(info, opened) {
-		return nil, fmt.Errorf("plist изменился во время проверки: %q", target)
+		return nil, locale.Errorf("plist changed during verification: %q", "plist изменился во время проверки: %q", target)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxPlistSize+1))
 	if err != nil {
-		return nil, filesystemError("чтение plist", target, err)
+		return nil, filesystemError("reading plist", "чтение plist", target, err)
 	}
 	if len(data) > maxPlistSize || !job.OwnsPlist(data, cfg, m.uid) {
-		return nil, fmt.Errorf("plist не принадлежит приложению: %q", target)
+		return nil, locale.Errorf("plist does not belong to the application: %q", "plist не принадлежит приложению: %q", target)
 	}
 	return &installedPlist{info: info, data: data}, nil
 }
@@ -280,10 +280,10 @@ func unchanged(path string, before os.FileInfo) error {
 		return nil
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return filesystemError("повторная проверка plist", path, err)
+		return filesystemError("rechecking plist", "повторная проверка plist", path, err)
 	}
 	if before == nil || info == nil || !sameSnapshot(before, info) {
-		return fmt.Errorf("plist изменился после проверки: %q", path)
+		return locale.Errorf("plist changed after verification: %q", "plist изменился после проверки: %q", path)
 	}
 	return nil
 }
@@ -301,15 +301,15 @@ func (m *Manager) userDirectories(create bool) error {
 				return nil
 			}
 			if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-				return filesystemError("создание каталога", path, err)
+				return filesystemError("creating directory", "создание каталога", path, err)
 			}
 			info, err = os.Lstat(path)
 		}
 		if err != nil {
-			return filesystemError("проверка каталога", path, err)
+			return filesystemError("checking directory", "проверка каталога", path, err)
 		}
 		if !info.IsDir() || !hasOwner(info, uint32(m.uid)) || info.Mode().Perm()&0022 != 0 {
-			return fmt.Errorf("каталог должен принадлежать пользователю и запрещать запись группе и другим: %q", path)
+			return locale.Errorf("directory must belong to the user and deny group and other write access: %q", "каталог должен принадлежать пользователю и запрещать запись группе и другим: %q", path)
 		}
 	}
 	return nil
@@ -318,16 +318,16 @@ func (m *Manager) userDirectories(create bool) error {
 func (m *Manager) stage(ctx context.Context, data []byte) (string, error) {
 	dir, err := os.MkdirTemp(m.stagingDir, "tui-plist-editor-")
 	if err != nil {
-		return "", filesystemError("создание временного каталога", m.stagingDir, err)
+		return "", filesystemError("creating temporary directory", "создание временного каталога", m.stagingDir, err)
 	}
 	path := filepath.Join(dir, "job.plist")
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		os.RemoveAll(dir)
-		return "", filesystemError("запись временного plist", path, err)
+		return "", filesystemError("writing temporary plist", "запись временного plist", path, err)
 	}
 	if _, err := m.run(ctx, false, "/usr/bin/plutil", "-lint", "--", path); err != nil {
 		os.RemoveAll(dir)
-		return "", fmt.Errorf("plutil не подтвердил корректность plist: %w", err)
+		return "", locale.Errorf("plutil did not confirm plist validity: %s", "plutil не подтвердил корректность plist: %s", err)
 	}
 	return path, nil
 }
@@ -335,7 +335,7 @@ func (m *Manager) stage(ctx context.Context, data []byte) (string, error) {
 func (m *Manager) install(ctx context.Context, scope job.Scope, target, stage string, data []byte, before os.FileInfo) error {
 	if scope != job.UserAgent {
 		if _, err := m.systemCommand(ctx, scope, false, "/usr/bin/install", "-S", "-o", "root", "-g", "wheel", "-m", "0644", stage, target); err != nil {
-			return fmt.Errorf("установка plist %q: %w", target, err)
+			return locale.Errorf("installing plist %q: %s", "установка plist %q: %s", target, err)
 		}
 		return nil
 	}
@@ -347,18 +347,18 @@ func (m *Manager) install(ctx context.Context, scope job.Scope, target, stage st
 	}
 	f, err := os.CreateTemp(filepath.Dir(target), ".tui-plist-editor-")
 	if err != nil {
-		return filesystemError("подготовка к установке plist", target, err)
+		return filesystemError("preparing plist installation", "подготовка к установке plist", target, err)
 	}
 	defer os.Remove(f.Name())
 	_, writeErr := f.Write(data)
 	if err := errors.Join(writeErr, f.Close()); err != nil {
-		return filesystemError("запись plist", target, err)
+		return filesystemError("writing plist", "запись plist", target, err)
 	}
 	if err := unchanged(target, before); err != nil {
 		return err
 	}
 	if err := os.Rename(f.Name(), target); err != nil {
-		return filesystemError("установка plist", target, err)
+		return filesystemError("installing plist", "установка plist", target, err)
 	}
 	return nil
 }
@@ -369,12 +369,12 @@ func (m *Manager) remove(ctx context.Context, scope job.Scope, target string) er
 			return err
 		}
 		if err := os.Remove(target); err != nil {
-			return filesystemError("удаление plist", target, err)
+			return filesystemError("removing plist", "удаление plist", target, err)
 		}
 		return nil
 	}
 	if _, err := m.systemCommand(ctx, scope, false, "/bin/rm", target); err != nil {
-		return fmt.Errorf("удаление plist %q: %w", target, err)
+		return locale.Errorf("removing plist %q: %s", "удаление plist %q: %s", target, err)
 	}
 	return nil
 }
@@ -383,9 +383,9 @@ func (m *Manager) freshFailure(ctx context.Context, cfg job.Config, target strin
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	if err := m.undoFresh(cleanup, cfg, target, domains, data); err != nil {
-		return errors.Join(cause, fmt.Errorf("откат новой установки не завершён, возможна автоматическая загрузка. Повторите применение или отключите задание: %w", err))
+		return errors.Join(cause, locale.Errorf("rollback of the new installation was not completed, automatic loading is possible. Apply again or disable the job: %s", "откат новой установки не завершён, возможна автоматическая загрузка. Повторите применение или отключите задание: %s", err))
 	}
-	return fmt.Errorf("новая установка отменена: %w", cause)
+	return locale.Errorf("new installation rolled back: %s", "новая установка отменена: %s", cause)
 }
 
 func (m *Manager) undoFresh(ctx context.Context, cfg job.Config, target string, domains []string, data []byte) error {
@@ -405,7 +405,7 @@ func (m *Manager) undoFresh(ctx context.Context, cfg job.Config, target string, 
 		return nil
 	}
 	if !bytes.Equal(current.data, data) {
-		return fmt.Errorf("plist изменился во время применения: %q", target)
+		return locale.Errorf("plist changed during application: %q", "plist изменился во время применения: %q", target)
 	}
 	var failures []error
 	for _, domain := range domains {
@@ -426,7 +426,7 @@ func (m *Manager) undoFresh(ctx context.Context, cfg job.Config, target string, 
 	return m.remove(ctx, cfg.Scope, target)
 }
 
-func filesystemError(operation, path string, err error) error {
+func filesystemError(en, ru, path string, err error) error {
 	var pathErr *os.PathError
 	var linkErr *os.LinkError
 	switch {
@@ -435,5 +435,5 @@ func filesystemError(operation, path string, err error) error {
 	case errors.As(err, &linkErr):
 		err = linkErr.Err
 	}
-	return fmt.Errorf("%s %q: %w", operation, path, err)
+	return locale.Errorf(en+" %q: %s", ru+" %q: %s", path, err)
 }

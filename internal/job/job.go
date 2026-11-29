@@ -1,12 +1,13 @@
 package job
 
 import (
-	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 )
 
 type Scope string
@@ -55,7 +56,7 @@ func ValidateLabel(label string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("Label: нужен идентификатор reverse-DNS в нижнем регистре (например, com.example.task)")
+	return locale.Errorf("Label: enter a lowercase reverse-DNS identifier (for example, com.example.task)", "Label: нужен идентификатор reverse-DNS в нижнем регистре (например, com.example.task)")
 }
 
 func (c Config) ValidateIdentity() error {
@@ -63,7 +64,7 @@ func (c Config) ValidateIdentity() error {
 	case UserAgent, GlobalAgent, Daemon:
 		return ValidateLabel(c.Job.Label)
 	default:
-		return fmt.Errorf("неизвестная область %q", c.Scope)
+		return locale.Errorf("unknown scope %q", "неизвестная область %q", c.Scope)
 	}
 }
 
@@ -71,10 +72,10 @@ func (c Config) ValidateIdentity() error {
 // component before callers check the actual filesystem object at that component.
 func ValidatePath(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return fmt.Errorf("нужен абсолютный путь без ~, лишних /, . или ..")
+		return locale.Errorf("an absolute path without ~, extra /, . or .. is required", "нужен абсолютный путь без ~, лишних /, . или ..")
 	}
 	if strings.ContainsFunc(path, unicode.IsControl) || !xmlString(path) {
-		return fmt.Errorf("путь содержит недопустимые символы")
+		return locale.Errorf("path contains invalid characters", "путь содержит недопустимые символы")
 	}
 	return nil
 }
@@ -85,14 +86,14 @@ func (c Config) Validate() error {
 	}
 	j := &c.Job
 	if len(j.ProgramArguments) == 0 {
-		return fmt.Errorf("ProgramArguments: укажите исполняемый файл")
+		return locale.Errorf("ProgramArguments: enter an executable", "ProgramArguments: укажите исполняемый файл")
 	}
 	if err := ValidatePath(j.ProgramArguments[0]); err != nil {
-		return fmt.Errorf("ProgramArguments[0]: %w", err)
+		return locale.Errorf("ProgramArguments[0]: %s", "ProgramArguments[0]: %s", err)
 	}
 	for i, arg := range j.ProgramArguments[1:] {
 		if !xmlString(arg) {
-			return fmt.Errorf("ProgramArguments[%d]: недопустимые символы", i+1)
+			return locale.Errorf("ProgramArguments[%d]: invalid characters", "ProgramArguments[%d]: недопустимые символы", i+1)
 		}
 	}
 	for _, field := range [...]struct{ name, path string }{
@@ -102,7 +103,7 @@ func (c Config) Validate() error {
 	} {
 		if field.path != "" {
 			if err := ValidatePath(field.path); err != nil {
-				return fmt.Errorf("%s: %w", field.name, err)
+				return locale.Errorf("%s: %s", "%s: %s", field.name, err)
 			}
 		}
 	}
@@ -112,20 +113,20 @@ func (c Config) Validate() error {
 	}{{"WatchPaths", j.WatchPaths}, {"QueueDirectories", j.QueueDirectories}} {
 		for i, path := range field.paths {
 			if err := ValidatePath(path); err != nil {
-				return fmt.Errorf("%s[%d]: %w", field.name, i, err)
+				return locale.Errorf("%s[%d]: %s", "%s[%d]: %s", field.name, i, err)
 			}
 		}
 	}
 	for key, val := range j.EnvironmentVariables {
 		if key == "" || strings.ContainsRune(key, '=') || strings.ContainsFunc(key, unicode.IsControl) || !xmlString(key) {
-			return fmt.Errorf("EnvironmentVariables: недопустимое имя %q", key)
+			return locale.Errorf("EnvironmentVariables: invalid name %q", "EnvironmentVariables: недопустимое имя %q", key)
 		}
 		if !xmlString(val) {
-			return fmt.Errorf("EnvironmentVariables[%q]: недопустимые символы", key)
+			return locale.Errorf("EnvironmentVariables[%q]: invalid characters", "EnvironmentVariables[%q]: недопустимые символы", key)
 		}
 	}
 	if j.StartInterval != nil && *j.StartInterval <= 0 {
-		return fmt.Errorf("StartInterval: требуется положительное число секунд")
+		return locale.Errorf("StartInterval: a positive number of seconds is required", "StartInterval: требуется положительное число секунд")
 	}
 	if err := j.StartCalendarInterval.Validate(); err != nil {
 		return err
@@ -136,13 +137,13 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.Scope != Daemon && (j.UserName != "" || j.GroupName != "") {
-		return fmt.Errorf("UserName и GroupName доступны только для daemon")
+		return locale.Errorf("UserName and GroupName are only available for daemon", "UserName и GroupName доступны только для daemon")
 	}
 	for _, name := range [...]string{j.UserName, j.GroupName} {
 		if !xmlString(name) || strings.ContainsFunc(name, func(r rune) bool {
 			return unicode.IsSpace(r) || unicode.IsControl(r) || r == ':' || r == '/'
 		}) {
-			return fmt.Errorf("UserName и GroupName должны быть короткими именами учётных записей")
+			return locale.Errorf("UserName and GroupName must be short account names", "UserName и GroupName должны быть короткими именами учётных записей")
 		}
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/job"
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 )
 
 const (
@@ -38,9 +39,10 @@ func runCommand(ctx context.Context, capture bool, path string, args ...string) 
 		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return nil, commandExit(exit.ExitCode())
+			code := commandExit(exit.ExitCode())
+			return nil, locale.Errorf("exit code %d%.0s", "код завершения %d%.0s", int(code), code)
 		}
-		return nil, fmt.Errorf("не удалось запустить %s", path)
+		return nil, locale.Errorf("could not start %s", "не удалось запустить %s", path)
 	}
 	return out.Bytes(), nil
 }
@@ -54,7 +56,7 @@ func (m *Manager) systemCommand(ctx context.Context, scope job.Scope, capture bo
 	privileged[1] = path
 	out, err := m.run(ctx, capture, sudo, append(privileged, args...)...)
 	if err != nil {
-		return nil, fmt.Errorf("sudo -n %s: %w", path, err)
+		return nil, locale.Errorf("sudo -n %s: %s", "sudo -n %s: %s", path, err)
 	}
 	return out, nil
 }
@@ -73,7 +75,7 @@ func (m *Manager) domains(ctx context.Context, scope job.Scope) ([]string, error
 	default:
 		out, err := m.run(ctx, true, "/bin/ps", "-axo", "ruid=,uid=")
 		if err != nil {
-			return nil, fmt.Errorf("не удалось получить UID процессов через ps: %w", err)
+			return nil, locale.Errorf("could not get process UIDs using ps: %s", "не удалось получить UID процессов через ps: %s", err)
 		}
 		uids, err := processUIDs(out)
 		if err != nil {
@@ -103,16 +105,16 @@ func processUIDs(out []byte) ([]uint32, error) {
 		for field := range bytes.FieldsSeq(line) {
 			count++
 			if count > 2 {
-				return nil, fmt.Errorf("неожиданный формат ps в строке %d", row)
+				return nil, locale.Errorf("unexpected ps format on line %d", "неожиданный формат ps в строке %d", row)
 			}
 			uid, err := strconv.ParseUint(string(field), 10, 32)
 			if err != nil || uid == 1<<32-1 {
-				return nil, fmt.Errorf("неожиданный UID в выводе ps в строке %d", row)
+				return nil, locale.Errorf("unexpected UID in ps output on line %d", "неожиданный UID в выводе ps в строке %d", row)
 			}
 			seen[uint32(uid)] = struct{}{}
 		}
 		if count == 1 {
-			return nil, fmt.Errorf("неожиданный формат ps в строке %d", row)
+			return nil, locale.Errorf("unexpected ps format on line %d", "неожиданный формат ps в строке %d", row)
 		}
 	}
 	uids := make([]uint32, 0, len(seen))
@@ -129,7 +131,7 @@ func (m *Manager) activeGUI(ctx context.Context, scope job.Scope, domain string)
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("проверка домена %q: %w", domain, err)
+		return false, locale.Errorf("checking domain %q: %s", "проверка домена %q: %s", domain, err)
 	}
 	return true, nil
 }
@@ -141,10 +143,10 @@ func (m *Manager) loaded(ctx context.Context, cfg job.Config, domain, target str
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("проверка задания %q: %w", service, err)
+		return false, locale.Errorf("checking job %q: %s", "проверка задания %q: %s", service, err)
 	}
 	if !ownsFile || !printedFrom(out, service, target) {
-		return false, fmt.Errorf("принадлежность загруженного задания %q не подтверждена файлом %q", service, target)
+		return false, locale.Errorf("ownership of loaded job %q is not confirmed by file %q", "принадлежность загруженного задания %q не подтверждена файлом %q", service, target)
 	}
 	return true, nil
 }
@@ -178,7 +180,7 @@ func (m *Manager) bootout(ctx context.Context, cfg job.Config, domain, target st
 		if probeErr == nil && !present {
 			return nil
 		}
-		return fmt.Errorf("выгрузка задания %q не подтверждена: %w", service, errors.Join(err, probeErr))
+		return locale.Errorf("unloading job %q was not confirmed: %s", "выгрузка задания %q не подтверждена: %s", service, errors.Join(err, probeErr))
 	}
 	return nil
 }
@@ -195,5 +197,5 @@ func (m *Manager) bootstrap(ctx context.Context, scope job.Scope, domain, target
 		}
 		err = errors.Join(err, probeErr)
 	}
-	return fmt.Errorf("загрузка plist %q в домен %q: %w", target, domain, err)
+	return locale.Errorf("loading plist %q into domain %q: %s", "загрузка plist %q в домен %q: %s", target, domain, err)
 }

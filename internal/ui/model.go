@@ -3,13 +3,13 @@ package ui
 import (
 	"context"
 	"fmt"
-	"os/exec"
+	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
 	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/job"
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/locale"
 )
 
 type Manager interface {
@@ -22,6 +22,7 @@ type model struct {
 	store   job.Store
 	manager Manager
 	uid     int
+	lang    locale.Language
 
 	jobs          []job.Config
 	index         int
@@ -38,12 +39,6 @@ type model struct {
 	doc           *document
 }
 
-type request struct {
-	cfg    job.Config
-	path   string
-	enable bool
-}
-
 type loaded struct {
 	jobs  []job.Config
 	label string
@@ -57,8 +52,8 @@ type changed struct {
 
 type authenticated struct{ err error }
 
-func New(ctx context.Context, store job.Store, manager Manager, uid int) tea.Model {
-	return &model{ctx: ctx, store: store, manager: manager, uid: uid, width: 80, height: 24, busy: true}
+func New(ctx context.Context, store job.Store, manager Manager, uid int, lang locale.Language) tea.Model {
+	return &model{ctx: ctx, store: store, manager: manager, uid: uid, lang: lang, width: 80, height: 24, busy: true}
 }
 
 func (m *model) Init() tea.Cmd { return m.load("") }
@@ -90,9 +85,10 @@ func (m *model) resetDraft() {
 	m.editor, m.draft = nil, nil
 	m.fieldIndex, m.top = 0, 0
 	if cfg, ok := m.selected(); ok {
-		m.draft = newDraft(cfg, false)
-		for i := range m.draft.fields {
-			if !m.draft.fields[i].locked(m.draft) {
+		m.draft = newDraft(cfg, false, m.lang)
+		for i := range m.draft.fieldCount() {
+			f := m.draft.fieldAt(i)
+			if !f.locked(m.draft) {
 				m.fieldIndex = i
 				break
 			}
@@ -149,7 +145,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.busy = false
 			m.confirm, m.doc = nil, nil
-			m.showError(fmt.Errorf("sudo не предоставил доступ: %w", msg.err))
+			m.showError(locale.Errorf("sudo did not grant access: %s", "sudo не предоставил доступ: %s", msg.err))
 			return m, nil
 		}
 		if m.confirm == nil {
@@ -186,9 +182,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) canLeave() bool {
 	if m.draft.pending() || m.editor != nil {
 		if m.editor != nil {
-			m.status("Ctrl+S сохранить YAML · Esc отменить ввод")
+			m.status(m.lang.Text("Ctrl+S save YAML · Esc cancel input", "Ctrl+S сохранить YAML · Esc отменить ввод"))
 		} else {
-			m.status("Есть черновик: Ctrl+S сохранить · x сбросить")
+			m.status(m.lang.Text("Unsaved draft: Ctrl+S save · x discard", "Есть черновик: Ctrl+S сохранить · x сбросить"))
 		}
 		return false
 	}
@@ -203,7 +199,7 @@ func (m *model) screenKey(key string) tea.Cmd {
 		}
 	case "n":
 		if m.canLeave() {
-			m.draft = newDraft(job.Config{Scope: job.UserAgent}, true)
+			m.draft = newDraft(job.Config{Scope: job.UserAgent}, true, m.lang)
 			m.fieldIndex, m.top, m.inFields = 0, 0, true
 			return m.beginEditor()
 		}
@@ -212,7 +208,7 @@ func (m *model) screenKey(key string) tea.Cmd {
 	case "x":
 		if m.draft.pending() {
 			m.resetDraft()
-			m.status("Черновик сброшен.")
+			m.status(m.lang.Text("Draft discarded.", "Черновик сброшен."))
 		}
 	case "r":
 		if m.canLeave() {
@@ -228,7 +224,7 @@ func (m *model) screenKey(key string) tea.Cmd {
 		}
 	case "!":
 		if m.problem != nil {
-			m.openDocument("Ошибка", m.problem.Error(), true)
+			m.openDocument(m.lang.Text("Error", "Ошибка"), locale.ErrorText(m.lang, m.problem), true)
 		}
 	case "tab", "shift+tab":
 		m.focusFields(!m.inFields)
@@ -240,6 +236,16 @@ func (m *model) screenKey(key string) tea.Cmd {
 		m.focusFields(true)
 		if m.inFields {
 			return m.beginEditor()
+		}
+	case "delete", "backspace":
+		if m.inFields {
+			f := m.draft.fieldAt(m.fieldIndex)
+			if f.kind == argumentField && f.arg > 0 {
+				m.draft.removeArgument(f.arg)
+				m.draft.dirty = m.draft.changed()
+				m.status("")
+				m.revealField()
+			}
 		}
 	default:
 		if m.inFields {
@@ -296,24 +302,29 @@ func (m *model) moveFields(key string) {
 	case "up", "k":
 		m.fieldIndex = max(0, m.fieldIndex-1)
 	case "down", "j":
-		m.fieldIndex = min(m.fieldIndex+1, len(m.draft.fields)-1)
+		m.fieldIndex = min(m.fieldIndex+1, m.draft.fieldCount()-1)
 	case "home":
 		m.fieldIndex = 0
 	case "end":
-		m.fieldIndex = len(m.draft.fields) - 1
+		m.fieldIndex = m.draft.fieldCount() - 1
 	default:
 		return
 	}
+	m.status("")
 	m.revealField()
 }
 
 func (m *model) beginEditor() tea.Cmd {
-	f := &m.draft.fields[m.fieldIndex]
+	f := m.draft.fieldAt(m.fieldIndex)
 	if f.locked(m.draft) {
-		if f.identity {
-			m.status("Label и Scope сохранённого файла нельзя менять.")
-		} else {
-			m.status("Поле доступно только для daemon.")
+		t := m.lang.Text
+		switch {
+		case f.fixed:
+			m.status(t("Label of a saved file cannot change.", "Label сохранённого файла нельзя менять."))
+		case f.daemonOnly:
+			m.status(t("This field is only available for daemons.", "Поле доступно только для daemon."))
+		default:
+			m.status(t("Enter the executable path first.", "Сначала укажите путь к программе."))
 		}
 		m.revealField()
 		return nil
@@ -327,17 +338,39 @@ func (m *model) beginEditor() tea.Cmd {
 	}
 	m.editor = newEditor(f, m.draft)
 	m.fitEditor()
-	m.revealField()
 	return m.editor.widget.Focus()
 }
 
 func (m *model) updateEditor(msg tea.Msg) tea.Cmd {
+	if paste, ok := msg.(tea.PasteMsg); ok {
+		m.status("")
+		f := m.draft.fieldAt(m.fieldIndex)
+		if f.kind == argumentField || f.kind == addArgumentField {
+			switch {
+			case f.arg == 0 && (strings.ContainsRune(paste.Content, '\n') || needsArgumentLiteral(paste.Content)):
+				m.showError(fmt.Errorf("%s", m.lang.Text("Paste a single absolute executable path.", "Вставьте один абсолютный путь к программе.")))
+				return nil
+			case f.arg > 0 && (needsArgumentLiteral(paste.Content) || strings.Count(paste.Content, "\n")+strings.Count(m.editor.text, "\n") >= maxInputLines):
+				if m.editor.text != "" {
+					m.showError(fmt.Errorf("%s", m.lang.Text("Paste special characters into an empty argument.", "Вставляйте специальные символы в пустой аргумент.")))
+					return nil
+				}
+				m.editor.quote(paste.Content)
+				m.fitEditor()
+				return m.editor.widget.Focus()
+			}
+		}
+	}
+	before := m.editor.text
 	_, cmd := m.editor.widget.Update(msg) // huh fields update their bound value in place.
+	if m.editor.text != before {
+		m.fitEditor()
+	}
 	return cmd
 }
 
 func (m *model) editorKey(msg tea.KeyPressMsg) tea.Cmd {
-	f := &m.draft.fields[m.fieldIndex]
+	f := m.draft.fieldAt(m.fieldIndex)
 	switch msg.String() {
 	case "esc":
 		m.editor = nil
@@ -357,19 +390,22 @@ func (m *model) editorKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		if f.kind != jsonField {
-			m.acceptEditor()
+			if m.acceptEditor() && f.kind == addArgumentField {
+				m.moveFields("down")
+			}
 			return nil
 		}
 	case "ctrl+f":
 		if f.kind == jsonField {
 			formatted, err := formatJSON(m.editor.text)
 			if err != nil {
-				m.showError(err)
+				m.showError(fmt.Errorf("%s: %w", m.lang.Text("Invalid JSON", "Некорректный JSON"), err))
 				return nil
 			}
 			m.editor.text = formatted
 			m.editor.widget.(*huh.Text).Value(&m.editor.text)
-			m.status("JSON отформатирован.")
+			m.fitEditor()
+			m.status(m.lang.Text("JSON formatted.", "JSON отформатирован."))
 			return nil
 		}
 	}
@@ -381,18 +417,31 @@ func (m *model) acceptEditor() bool {
 	if m.editor == nil {
 		return true
 	}
-	f := &m.draft.fields[m.fieldIndex]
-	if f.kind == scopeField {
-		m.draft.dirty = m.draft.dirty || m.draft.base.Scope != m.editor.scope
-		m.draft.base.Scope = m.editor.scope
-	} else {
-		changed, err := f.accept(m.editor.text)
-		if err != nil {
-			m.showError(fmt.Errorf("%s: %w", f.name, err))
-			return false
+	d := m.draft
+	f := d.fieldAt(m.fieldIndex)
+	var err error
+	switch f.kind {
+	case scopeField:
+		d.base.Scope = m.editor.scope
+	case argumentField, addArgumentField:
+		text := m.editor.text
+		if m.editor.quoted {
+			text, err = strconv.Unquote(text)
 		}
-		m.draft.dirty = m.draft.dirty || changed
+		if err == nil && f.validate != nil {
+			err = f.validate(text)
+		}
+		if err == nil {
+			d.setArgument(f.arg, text)
+		}
+	default:
+		err = d.fields[d.descriptorIndex(m.fieldIndex)].accept(m.editor.text)
 	}
+	if err != nil {
+		m.showError(locale.Errorf("%s: invalid value: %s", "%s: неверное значение: %s", f.label(), err))
+		return false
+	}
+	d.dirty = d.changed()
 	m.editor = nil
 	m.status("")
 	m.revealField()
@@ -409,9 +458,14 @@ func (m *model) save() tea.Cmd {
 		return nil
 	}
 	create := m.draft.create
+	if !create && cfg.Scope != m.draft.origin.Scope {
+		m.beginScopeMove(cfg)
+		return nil
+	}
 	m.busy = true
 	return func() tea.Msg {
-		return changed{label: cfg.Job.Label, notice: "YAML сохранён. e применяет его в launchd.", err: m.store.Save(cfg, create)}
+		notice := m.lang.Text("YAML saved. Press e to apply it to launchd.", "YAML сохранён. e применяет его в launchd.")
+		return changed{label: cfg.Job.Label, notice: notice, err: m.store.Save(cfg, create)}
 	}
 }
 
@@ -432,21 +486,6 @@ func (m *model) preview() {
 	m.openDocument(cfg.Job.Label+".plist", string(data), false)
 }
 
-func (m *model) beginRequest(enable bool) {
-	cfg, selected := m.selected()
-	if !selected {
-		return
-	}
-	path, err := m.manager.Target(cfg)
-	if err != nil {
-		m.showError(err)
-		return
-	}
-	m.status("")
-	m.confirm = &request{cfg: cfg, path: path, enable: enable}
-	m.openDocument("Подтверждение", m.confirm.text(m.uid), true)
-}
-
 func (m *model) documentKey(key string) tea.Cmd {
 	if m.confirm != nil {
 		switch key {
@@ -465,66 +504,4 @@ func (m *model) documentKey(key string) tea.Cmd {
 		m.doc.move(key, m.layout())
 	}
 	return nil
-}
-
-func (m *model) confirmRequest() tea.Cmd {
-	m.busy = true
-	if m.confirm.cfg.Scope != job.UserAgent {
-		return tea.ExecProcess(exec.Command("/usr/bin/sudo", "-v"), func(err error) tea.Msg {
-			return authenticated{err: err}
-		})
-	}
-	return m.apply(*m.confirm)
-}
-
-func (m *model) apply(req request) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(m.ctx, 90*time.Second)
-		defer cancel()
-		cfg := req.cfg
-		result := changed{label: cfg.Job.Label}
-		if err := m.manager.Apply(ctx, cfg, req.enable); err != nil {
-			result.err = err
-			return result
-		}
-		result.notice = "Задание отключено. YAML сохранён."
-		if req.enable {
-			result.notice = "Plist установлен. В активных доменах задание передано launchd."
-		}
-		if cfg.Enabled != req.enable {
-			cfg.Enabled = req.enable
-			if err := m.store.Save(cfg, false); err != nil {
-				result.err = fmt.Errorf("launchd обновлён, но не удалось записать состояние в YAML: %w", err)
-			}
-		}
-		return result
-	}
-}
-
-func (r request) text(uid int) string {
-	var b strings.Builder
-	if r.enable && r.cfg.Scope == job.Daemon {
-		b.WriteString("ВНИМАНИЕ: демон может запуститься от root.\n")
-	}
-	if r.enable {
-		fmt.Fprintf(&b, "Установить или обновить %s?\n", r.cfg.Job.Label)
-	} else {
-		fmt.Fprintf(&b, "Отключить %s и удалить его plist? YAML останется.\n", r.cfg.Job.Label)
-	}
-	fmt.Fprintf(&b, "\n%s\n", r.path)
-	switch r.cfg.Scope {
-	case job.UserAgent:
-		fmt.Fprintf(&b, "Домен: gui/%d. Без sudo.\n", uid)
-	case job.GlobalAgent:
-		b.WriteString("Домен: gui/<uid> для всех GUI-сеансов. Нужен sudo.\n")
-	case job.Daemon:
-		b.WriteString("Домен: system. Нужен sudo.\n")
-		if r.enable {
-			b.WriteString("\nПроверяются права на файл и каталоги, не содержимое аргументов, окружение или зависимости.\n")
-		}
-	}
-	if r.enable && r.cfg.Scope != job.UserAgent {
-		b.WriteString("Не храните секреты в EnvironmentVariables: этот plist доступен на чтение всем пользователям.\n")
-	}
-	return b.String()
 }
