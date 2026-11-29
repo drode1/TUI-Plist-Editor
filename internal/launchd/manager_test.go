@@ -73,7 +73,11 @@ type fakeLaunchd struct {
 
 func newFixture(t *testing.T, scope job.Scope) (*Manager, *fakeLaunchd, job.Config, string) {
 	t.Helper()
-	m := New(t.TempDir(), os.Getuid())
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := New(home, os.Getuid())
 	f := &fakeLaunchd{
 		t:            t,
 		privileged:   scope != job.UserAgent,

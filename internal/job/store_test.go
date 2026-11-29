@@ -10,6 +10,15 @@ import (
 	"testing"
 )
 
+func existingStore(t *testing.T) Store {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return Store{Dir: dir}
+}
+
 func sameConfig(a, b Config) bool {
 	a.snapshot, b.snapshot = nil, nil
 	return reflect.DeepEqual(a, b)
@@ -165,7 +174,7 @@ func TestStoreMoveRefusesInvalidMoveBeforeRetiring(t *testing.T) {
 }
 
 func TestStoreMoveRetireFailurePreservesExistingYAML(t *testing.T) {
-	store := Store{Dir: t.TempDir()}
+	store := existingStore(t)
 	original := "# keep this comment\n" + exampleJob
 	target := decode(t, original)
 	from := target
@@ -359,7 +368,7 @@ func TestStoreMoveDoesNotReplaceDestinationCreatedDuringRetire(t *testing.T) {
 func TestStoreRetirementPreservesReplacedSource(t *testing.T) {
 	for _, operation := range []string{"rename", "move scope", "delete"} {
 		t.Run(operation, func(t *testing.T) {
-			store := Store{Dir: t.TempDir()}
+			store := existingStore(t)
 			old := decode(t, exampleJob)
 			if err := store.Save(old, true); err != nil {
 				t.Fatal(err)
@@ -448,7 +457,7 @@ func TestStoreDelete(t *testing.T) {
 		{name: "stale snapshot", stale: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store := Store{Dir: t.TempDir()}
+			store := existingStore(t)
 			original := "# keep this comment\n" + exampleJob
 			cfg := decode(t, original)
 			if tt.stale {
@@ -493,7 +502,7 @@ func TestStoreRejectsChangedYAMLSnapshotBeforeRetirement(t *testing.T) {
 	for _, operation := range []string{"delete", "rename", "scope"} {
 		for _, change := range []string{"replace", "comment"} {
 			t.Run(operation+"/"+change, func(t *testing.T) {
-				store := Store{Dir: t.TempDir()}
+				store := existingStore(t)
 				cfg := decode(t, exampleJob)
 				if err := store.Save(cfg, true); err != nil {
 					t.Fatal(err)
