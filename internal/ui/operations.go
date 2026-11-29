@@ -27,22 +27,32 @@ type request struct {
 	action      jobAction
 	destination *job.Config
 	newPath     string
+	keepDraft   bool
 }
 
-func (m *model) beginRequest(action jobAction) {
-	if !m.supportedSize() || !m.canLeave() {
-		return
+func (m *model) beginRequest(action jobAction) tea.Cmd {
+	if !m.supportedSize() {
+		return nil
+	}
+	keepDraft := action == deleteJob && !m.inFields && m.draft != nil && m.draft.create
+	if !keepDraft && !m.canLeave() {
+		return nil
 	}
 	cfg, selected := m.selected()
 	if !selected {
-		return
+		return nil
 	}
 	path, err := m.manager.Target(cfg)
 	if err != nil {
 		m.showError(err)
-		return
+		return nil
 	}
-	m.prompt(request{cfg: cfg, path: path, action: action})
+	r := request{cfg: cfg, path: path, action: action, keepDraft: keepDraft}
+	if action == deleteJob {
+		m.prompt(r)
+		return nil
+	}
+	return m.startRequest(r)
 }
 
 func (m *model) beginMove(cfg job.Config) {
@@ -85,13 +95,19 @@ func (m *model) prompt(r request) {
 }
 
 func (m *model) confirmRequest() tea.Cmd {
+	return m.startRequest(*m.confirm)
+}
+
+func (m *model) startRequest(r request) tea.Cmd {
+	m.status("")
 	m.busy = true
-	if m.confirm.cfg.Scope != job.UserAgent {
+	if r.cfg.Scope != job.UserAgent {
+		m.authRequest = &r
 		return tea.ExecProcess(exec.Command("/usr/bin/sudo", "-v"), func(err error) tea.Msg {
 			return authenticated{err: err}
 		})
 	}
-	return m.apply(*m.confirm)
+	return m.apply(r)
 }
 
 func (m *model) apply(req request) tea.Cmd {
@@ -100,7 +116,7 @@ func (m *model) apply(req request) tea.Cmd {
 		defer cancel()
 		t := m.lang.Text
 		cfg := req.cfg
-		result := changed{label: cfg.Job.Label}
+		result := changed{label: cfg.Job.Label, keepDraft: req.keepDraft}
 		retired := false
 		retire := func(old job.Config) error {
 			err := m.manager.Apply(ctx, old, false)
@@ -161,13 +177,6 @@ func (r request) text(uid int, lang locale.Language) string {
 	case deleteJob:
 		b.WriteString(t("Delete this YAML permanently?\nUnload the job and remove its plist first.\n", "Удалить YAML безвозвратно?\nСначала выгрузить задание и удалить его plist.\n"))
 		fmt.Fprintf(&b, "YAML: %s.yaml\n", r.cfg.Job.Label)
-	case enableJob:
-		if r.cfg.Scope == job.Daemon {
-			b.WriteString(t("WARNING: the daemon may run as root.\n", "ВНИМАНИЕ: демон может запуститься от root.\n"))
-		}
-		fmt.Fprintf(&b, t("Install or update %s?\n", "Установить или обновить %s?\n"), r.cfg.Job.Label)
-	case disableJob:
-		fmt.Fprintf(&b, t("Disable %s and remove its plist? YAML is kept.\n", "Отключить %s и удалить его plist? YAML останется.\n"), r.cfg.Job.Label)
 	}
 	switch r.cfg.Scope {
 	case job.UserAgent:
@@ -188,11 +197,5 @@ func (r request) text(uid int, lang locale.Language) string {
 		return b.String()
 	}
 	fmt.Fprintln(&b, r.path)
-	if r.action == enableJob && r.cfg.Scope == job.Daemon {
-		b.WriteString(t("The executable and paths are checked, not arguments, environment, or dependencies.\n", "Проверяются права на файл и каталоги, не содержимое аргументов, окружение или зависимости.\n"))
-	}
-	if r.action == enableJob && r.cfg.Scope != job.UserAgent {
-		b.WriteString(t("Do not include secrets in EnvironmentVariables. This plist is readable by all users.\n", "Не храните секреты в EnvironmentVariables: этот plist доступен на чтение всем пользователям.\n"))
-	}
 	return b.String()
 }

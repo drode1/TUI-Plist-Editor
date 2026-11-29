@@ -81,6 +81,17 @@ func ValidatePath(path string) error {
 	return nil
 }
 
+// ValidateEnvironmentVariable checks one literal name and value for launchd.
+func ValidateEnvironmentVariable(name, value string) error {
+	if name == "" || strings.ContainsRune(name, '=') || strings.ContainsFunc(name, unicode.IsControl) || !xmlString(name) {
+		return locale.Errorf("EnvironmentVariables: invalid name %q", "EnvironmentVariables: недопустимое имя %q", name)
+	}
+	if !xmlString(value) {
+		return locale.Errorf("EnvironmentVariables[%q]: invalid characters", "EnvironmentVariables[%q]: недопустимые символы", name)
+	}
+	return nil
+}
+
 func (c Config) Validate() error {
 	if err := c.ValidateIdentity(); err != nil {
 		return err
@@ -118,12 +129,9 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	for key, val := range j.EnvironmentVariables {
-		if key == "" || strings.ContainsRune(key, '=') || strings.ContainsFunc(key, unicode.IsControl) || !xmlString(key) {
-			return locale.Errorf("EnvironmentVariables: invalid name %q", "EnvironmentVariables: недопустимое имя %q", key)
-		}
-		if !xmlString(val) {
-			return locale.Errorf("EnvironmentVariables[%q]: invalid characters", "EnvironmentVariables[%q]: недопустимые символы", key)
+	for name, value := range j.EnvironmentVariables {
+		if err := ValidateEnvironmentVariable(name, value); err != nil {
+			return err
 		}
 	}
 	if j.StartInterval != nil && *j.StartInterval <= 0 {

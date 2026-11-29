@@ -26,6 +26,7 @@ type model struct {
 
 	jobs          []job.Config
 	index         int
+	draftRow      bool // The left cursor is on the new draft, not jobs[index].
 	width, height int
 	busy          bool
 	inFields      bool
@@ -35,19 +36,23 @@ type model struct {
 	problem       error
 	draft         *draft
 	editor        *inlineEditor
+	inserting     bool
 	search        *paneSearch
 	confirm       *request
+	authRequest   *request
 	doc           *document
 }
 
 type loaded struct {
-	jobs  []job.Config
-	label string
-	err   error
+	jobs      []job.Config
+	label     string
+	keepDraft bool
+	err       error
 }
 
 type changed struct {
 	label, notice string
+	keepDraft     bool
 	err           error
 }
 
@@ -57,18 +62,18 @@ func New(ctx context.Context, store job.Store, manager Manager, uid int, lang lo
 	return &model{ctx: ctx, store: store, manager: manager, uid: uid, lang: lang, width: 80, height: 24, busy: true}
 }
 
-func (m *model) Init() tea.Cmd { return m.load("") }
+func (m *model) Init() tea.Cmd { return m.load("", false) }
 
-func (m *model) load(label string) tea.Cmd {
+func (m *model) load(label string, keepDraft bool) tea.Cmd {
 	m.busy = true
 	return func() tea.Msg {
 		jobs, err := m.store.List()
-		return loaded{jobs: jobs, label: label, err: err}
+		return loaded{jobs: jobs, label: label, keepDraft: keepDraft, err: err}
 	}
 }
 
 func (m *model) selected() (job.Config, bool) {
-	if len(m.jobs) == 0 {
+	if m.draftRow || len(m.jobs) == 0 {
 		return job.Config{}, false
 	}
 	return m.jobs[m.index], true
@@ -84,6 +89,7 @@ func (m *model) showError(err error) {
 
 func (m *model) resetDraft() {
 	m.editor, m.draft = nil, nil
+	m.draftRow, m.inserting = false, false
 	m.fieldIndex, m.top = 0, 0
 	if cfg, ok := m.selected(); ok {
 		m.draft = newDraft(cfg, false, m.lang)
@@ -102,8 +108,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.fitEditor()
-		if m.confirm != nil && !m.supportedSize() {
-			m.confirm, m.doc = nil, nil
+		if !m.supportedSize() {
+			m.authRequest = nil
+			if m.confirm != nil {
+				m.confirm, m.doc = nil, nil
+			}
 		}
 		if m.doc != nil {
 			m.doc.resize(m.layout())
@@ -124,7 +133,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
-		m.resetDraft()
+		if msg.keepDraft {
+			m.draftRow = len(m.jobs) == 0
+		} else {
+			m.resetDraft()
+		}
 		if msg.err != nil {
 			m.showError(msg.err)
 		}
@@ -138,20 +151,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.inFields = false
 		m.status(msg.notice)
-		return m, m.load(msg.label)
+		return m, m.load(msg.label, msg.keepDraft)
 	case authenticated:
+		req := m.authRequest
+		m.authRequest = nil
+		if req == nil {
+			// The window became too small to show the active job during sudo.
+			m.busy = false
+			return m, nil
+		}
 		if msg.err != nil {
 			m.busy = false
 			m.confirm, m.doc = nil, nil
 			m.showError(locale.Errorf("sudo did not grant access: %s", "sudo не предоставил доступ: %s", msg.err))
 			return m, nil
 		}
-		if m.confirm == nil {
-			// The window shrank below the supported size while sudo was asking.
-			m.busy = false
-			return m, nil
-		}
-		return m, m.apply(*m.confirm)
+		return m, m.apply(*req)
 	case tea.KeyPressMsg:
 		if m.busy {
 			return m, nil
@@ -169,7 +184,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.doc != nil {
 			return m, m.documentKey(key)
 		}
-		if m.editor != nil {
+		if m.inserting {
 			return m, m.editorKey(msg)
 		}
 		return m, m.screenKey(key)
@@ -177,7 +192,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.search != nil && !m.busy {
 		return m, m.updateSearch(msg)
 	}
-	if m.editor != nil && !m.busy {
+	if m.inserting && !m.busy {
 		return m, m.updateEditor(msg)
 	}
 	return m, nil
@@ -185,8 +200,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *model) canLeave() bool {
 	if m.draft.pending() || m.editor != nil {
-		if m.editor != nil {
-			m.status(m.lang.Text("Ctrl+S save YAML · Esc cancel input", "Ctrl+S сохранить YAML · Esc отменить ввод"))
+		if m.inserting {
+			m.status(m.lang.Text("Ctrl+S save YAML · Esc keep input", "Ctrl+S сохранить YAML · Esc оставить ввод"))
+		} else if m.editor != nil {
+			m.status(m.pendingInputHint())
 		} else {
 			m.status(m.lang.Text("Unsaved draft: Ctrl+S save · x discard", "Есть черновик: Ctrl+S сохранить · x сбросить"))
 		}
@@ -196,15 +213,12 @@ func (m *model) canLeave() bool {
 }
 
 func (m *model) screenKey(key string) tea.Cmd {
-	if (key == "j" || key == "l") && m.inFields && m.draft.fieldAt(m.fieldIndex).kind == scopeField {
-		step := -1
-		if key == "l" {
-			step = 1
+	if m.inFields && m.editor != nil {
+		switch key {
+		case "/", "up", "down", "j", "k", "home", "end":
+			m.status(m.pendingInputHint())
+			return nil
 		}
-		m.draft.cycleScope(step)
-		m.status("")
-		m.revealField()
-		return nil
 	}
 	switch key {
 	case "/":
@@ -216,13 +230,14 @@ func (m *model) screenKey(key string) tea.Cmd {
 	case "n":
 		if m.canLeave() {
 			m.draft = newDraft(job.Config{Scope: job.UserAgent}, true, m.lang)
+			m.draftRow = true
 			m.fieldIndex, m.top, m.inFields = 0, 0, true
 			return m.beginEditor()
 		}
 	case "ctrl+s":
 		return m.save()
 	case "x":
-		if m.draft.pending() {
+		if m.draft.pending() || m.editor != nil {
 			m.resetDraft()
 			m.status(m.lang.Text("Draft discarded.", "Черновик сброшен."))
 		}
@@ -230,20 +245,20 @@ func (m *model) screenKey(key string) tea.Cmd {
 		if m.canLeave() {
 			cfg, _ := m.selected()
 			m.status("")
-			return m.load(cfg.Job.Label)
+			return m.load(cfg.Job.Label, false)
 		}
 	case "p":
 		m.preview()
 	case "e":
-		m.beginRequest(enableJob)
+		return m.beginRequest(enableJob)
 	case "d", "delete", "backspace":
 		switch {
 		case m.inFields:
 			m.clearValue()
 		case key == "d":
-			m.beginRequest(disableJob)
+			return m.beginRequest(disableJob)
 		default:
-			m.beginRequest(deleteJob)
+			return m.beginRequest(deleteJob)
 		}
 	case "!":
 		if m.problem != nil {
@@ -255,7 +270,7 @@ func (m *model) screenKey(key string) tea.Cmd {
 		m.focusFields(false)
 	case "right", "l":
 		m.focusFields(true)
-	case "enter":
+	case "enter", "i":
 		m.focusFields(true)
 		if m.inFields {
 			return m.beginEditor()
@@ -270,6 +285,10 @@ func (m *model) screenKey(key string) tea.Cmd {
 	return nil
 }
 
+func (m *model) pendingInputHint() string {
+	return m.lang.Text("Unfinished input: i edit · d discard input", "Незавершённый ввод: i исправить · d сбросить ввод")
+}
+
 func (m *model) focusFields(on bool) {
 	m.inFields = on && m.draft != nil
 	if m.inFields {
@@ -278,7 +297,17 @@ func (m *model) focusFields(on bool) {
 }
 
 func (m *model) moveFiles(key string) {
+	first, last := 0, len(m.jobs)-1
+	if m.draft != nil && m.draft.create {
+		first = -1
+	}
+	if last < first {
+		return
+	}
 	index := m.index
+	if m.draftRow {
+		index = -1
+	}
 	switch key {
 	case "up", "k":
 		index--
@@ -289,13 +318,24 @@ func (m *model) moveFiles(key string) {
 	case "pgdown":
 		index += m.layout().rows
 	case "home":
-		index = 0
+		index = first
 	case "end":
-		index = len(m.jobs) - 1
+		index = last
 	default:
 		return
 	}
-	index = max(0, min(index, len(m.jobs)-1))
+	m.selectFile(max(first, min(index, last)))
+}
+
+func (m *model) selectFile(index int) {
+	if m.draft != nil && m.draft.create {
+		m.draftRow = index < 0
+		if !m.draftRow {
+			m.index = index
+		}
+		m.status("")
+		return
+	}
 	if index != m.index && m.canLeave() {
 		m.index = index
 		m.status("")
@@ -329,16 +369,9 @@ func (m *model) moveFields(key string) {
 
 func (m *model) clearValue() {
 	d := m.draft
-	f := d.fieldAt(m.fieldIndex)
-	switch {
-	case f.kind == argumentField && f.arg > 0:
-		d.removeArgument(f.arg)
-	case f.kind == toggleField:
-		d.base.Job.RunAtLoad = false
-	case f.value != nil && !f.required:
-		*f.value = ""
-		d.fields[d.descriptorIndex(m.fieldIndex)].lines = nil
-	default:
+	if m.editor != nil {
+		m.editor = nil // Explicitly discard the retained invalid edit, not the saved value.
+	} else if !d.clearField(m.fieldIndex) {
 		return
 	}
 	d.dirty = d.changed()
@@ -347,11 +380,16 @@ func (m *model) clearValue() {
 }
 
 func (m *model) beginEditor() tea.Cmd {
-	f := m.draft.fieldAt(m.fieldIndex)
-	if f.locked(m.draft) {
-		m.status(m.lang.Text("Enter the executable path first.", "Сначала укажите путь к программе."))
+	if m.editor != nil {
+		m.inserting = true
+		m.status("")
 		m.revealField()
-		return nil
+		return m.editor.widget.Focus()
+	}
+	f := m.draft.fieldAt(m.fieldIndex)
+	if f.kind == listField {
+		m.fieldIndex = m.draft.addListRow(m.fieldIndex)
+		f = m.draft.fieldAt(m.fieldIndex)
 	}
 	m.status("")
 	if f.kind == toggleField {
@@ -361,6 +399,7 @@ func (m *model) beginEditor() tea.Cmd {
 		return nil
 	}
 	m.editor = newEditor(f, m.draft)
+	m.inserting = true
 	m.fitEditor()
 	return m.editor.widget.Focus()
 }
@@ -369,20 +408,20 @@ func (m *model) updateEditor(msg tea.Msg) tea.Cmd {
 	if paste, ok := msg.(tea.PasteMsg); ok {
 		m.status("")
 		f := m.draft.fieldAt(m.fieldIndex)
-		if f.kind == argumentField || f.kind == addArgumentField {
-			switch {
-			case f.arg == 0 && (strings.ContainsRune(paste.Content, '\n') || needsArgumentLiteral(paste.Content)):
-				m.showError(fmt.Errorf("%s", m.lang.Text("Paste a single absolute executable path.", "Вставьте один абсолютный путь к программе.")))
-				return nil
-			case f.arg > 0 && (needsArgumentLiteral(paste.Content) || strings.Count(paste.Content, "\n")+strings.Count(m.editor.text, "\n") >= maxInputLines):
+		special := needsArgumentLiteral(paste.Content)
+		if f.literal() {
+			if special || strings.Count(paste.Content, "\n")+strings.Count(m.editor.text, "\n") >= maxInputLines {
 				if m.editor.text != "" {
-					m.showError(fmt.Errorf("%s", m.lang.Text("Paste special characters into an empty argument.", "Вставляйте специальные символы в пустой аргумент.")))
+					m.showError(locale.Errorf("paste special characters into an empty input", "вставляйте специальные символы в пустое поле"))
 					return nil
 				}
 				m.editor.quote(paste.Content)
 				m.fitEditor()
 				return m.editor.widget.Focus()
 			}
+		} else if f.kind != jsonField && f.kind != scopeField && (special || strings.ContainsRune(paste.Content, '\n')) {
+			m.showError(locale.Errorf("paste one line without control characters", "вставьте одну строку без управляющих символов"))
+			return nil
 		}
 	}
 	before := m.editor.text
@@ -397,26 +436,29 @@ func (m *model) editorKey(msg tea.KeyPressMsg) tea.Cmd {
 	f := m.draft.fieldAt(m.fieldIndex)
 	switch msg.String() {
 	case "esc":
-		m.editor = nil
-		m.status("")
-		m.revealField()
+		m.inserting = false
+		if f.adding() && m.editor.text == "" {
+			m.editor = nil // Escape opens no empty entry unless the user supplied a value.
+			m.status("")
+			m.revealField()
+		} else if !m.acceptEditor() {
+			return m.editor.widget.Blur() // Keep the invalid buffer attached to this row.
+		}
 		return nil
 	case "ctrl+s":
 		return m.save()
 	case "tab", "shift+tab":
 		if m.acceptEditor() {
-			if msg.String() == "tab" {
-				m.moveFields("down")
-			} else {
+			if msg.String() == "shift+tab" {
 				m.moveFields("up")
+			} else if !f.adding() {
+				m.moveFields("down")
 			}
 		}
 		return nil
 	case "enter":
 		if f.kind != jsonField {
-			if m.acceptEditor() && f.kind == addArgumentField {
-				m.moveFields("down")
-			}
+			m.acceptEditor()
 			return nil
 		}
 	case "ctrl+f":
@@ -447,19 +489,14 @@ func (m *model) acceptEditor() bool {
 	switch f.kind {
 	case scopeField:
 		d.base.Scope = m.editor.scope
-	case argumentField, addArgumentField:
+	default:
 		text := m.editor.text
 		if m.editor.quoted {
 			text, err = strconv.Unquote(text)
 		}
-		if err == nil && f.validate != nil {
-			err = f.validate(text)
-		}
 		if err == nil {
-			d.setArgument(f.arg, text)
+			err = d.saveField(m.fieldIndex, text)
 		}
-	default:
-		err = d.fields[d.descriptorIndex(m.fieldIndex)].accept(m.editor.text)
 	}
 	if err != nil {
 		m.showError(locale.Errorf("%s: invalid value: %s", "%s: неверное значение: %s", f.label(), err))
@@ -467,6 +504,10 @@ func (m *model) acceptEditor() bool {
 	}
 	d.dirty = d.changed()
 	m.editor = nil
+	m.inserting = false
+	if f.adding() {
+		m.fieldIndex++ // After inserting an entry, the existing add row moves down by one.
+	}
 	m.status("")
 	m.revealField()
 	return true
@@ -494,7 +535,7 @@ func (m *model) save() tea.Cmd {
 }
 
 func (m *model) preview() {
-	if m.draft == nil {
+	if m.draft == nil || !m.acceptEditor() {
 		return
 	}
 	cfg, err := m.draft.config()

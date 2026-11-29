@@ -45,17 +45,19 @@ func TestSearchFilesByFullName(t *testing.T) {
 	}
 }
 
-func TestSearchFromNewDraftAtSameIndex(t *testing.T) {
+func TestSearchSelectsSavedFileWithoutReplacingNewDraft(t *testing.T) {
 	m := &model{width: 80, height: 24, lang: locale.English, jobs: []job.Config{
 		{Scope: job.UserAgent, Job: job.Job{Label: "com.example.first", ProgramArguments: []string{"/usr/bin/true"}}},
 	}}
-	m.draft = newDraft(job.Config{}, true, locale.English)
+	m.draft = newDraft(job.Config{Scope: job.UserAgent}, true, locale.English)
+	m.draftRow = true
 	original := m.draft
 	press(m, '/')
 	paste(m, "first.yaml")
 	special(m, tea.KeyEnter)
-	if m.search != nil || m.draft != original || !strings.Contains(m.notice, "Unsaved draft") {
-		t.Fatal("search must not leave a new draft without warning")
+	cfg, ok := m.selected()
+	if m.search != nil || m.draft != original || !ok || cfg.Job.Label != "com.example.first" {
+		t.Fatal("search must select the saved file while keeping the new draft")
 	}
 }
 

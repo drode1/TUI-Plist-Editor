@@ -143,10 +143,8 @@ func (m *model) acceptSearch() {
 	if m.inFields {
 		m.fieldIndex = hit
 		m.status("")
-	} else if (hit != m.index || m.draft != nil && m.draft.create) && m.canLeave() {
-		m.index = hit
-		m.status("")
-		m.resetDraft()
+	} else {
+		m.selectFile(hit)
 	}
 }
 

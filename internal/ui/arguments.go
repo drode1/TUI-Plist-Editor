@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -26,7 +25,11 @@ func (d *draft) fieldCount() int {
 			n--
 		}
 	}
-	return n + d.argumentCount()
+	n += d.argumentCount()
+	for group := range listGroups {
+		n += d.listCount(group) + 1
+	}
+	return n
 }
 
 func (d *draft) fieldAt(i int) field {
@@ -43,19 +46,24 @@ func (d *draft) fieldAt(i int) field {
 	case index == count:
 		return field{kind: addArgumentField, arg: count,
 			name:        d.lang.Text("+ Add argument", "+ Добавить аргумент"),
-			hint:        d.lang.Text("Enter adds one value, even if it contains spaces or is empty.", "Enter добавляет одно значение, в том числе с пробелами или пустое."),
-			placeholder: d.lang.Text("e.g. --verbose", "например, --verbose")}
-	default:
-		return d.fields[i-count]
+			hint:        d.lang.Text("One literal value, even if empty. Alt+Enter inserts a line break.", "Одно буквальное значение, в том числе пустое. Alt+Enter вставляет перевод строки."),
+			placeholder: "--verbose"}
 	}
-}
-
-// descriptorIndex maps a static row past the arguments back to its field.
-func (d *draft) descriptorIndex(row int) int {
-	if row > executableField {
-		return row - d.argumentCount()
+	i -= executableField + count + 1
+	for _, f := range d.fields[executableField+1:] {
+		if i == 0 {
+			return f
+		}
+		i--
+		if f.kind == listField {
+			entries := d.listCount(f.list)
+			if i <= entries {
+				return d.listRow(f.list, i, entries)
+			}
+			i -= entries + 1
+		}
 	}
-	return row
+	panic("field index out of range")
 }
 
 func (d *draft) argument(index int) string {
@@ -66,28 +74,25 @@ func (d *draft) argument(index int) string {
 }
 
 func (d *draft) setArgument(index int, value string) {
-	args := d.base.Job.ProgramArguments
-	if index == len(args) {
-		if !d.ownsArgs {
-			args = slices.Clip(args)
-		}
-		d.base.Job.ProgramArguments = append(args, value)
+	args := &d.base.Job.ProgramArguments
+	if index > len(*args) {
+		// Keep argv[0] available for the executable even when arguments are entered first.
+		*args = make([]string, index, index+1)
 		d.ownsArgs = true
-	} else if args[index] != value {
-		d.ownArguments()[index] = value
+	}
+	if index == len(*args) || (*args)[index] != value {
+		replaceOrAppend(args, &d.ownsArgs, index, value)
 	}
 }
 
 func (d *draft) removeArgument(index int) {
-	d.base.Job.ProgramArguments = slices.Delete(d.ownArguments(), index, index+1)
-}
-
-func (d *draft) ownArguments() []string {
-	if !d.ownsArgs {
-		d.base.Job.ProgramArguments = slices.Clone(d.base.Job.ProgramArguments)
-		d.ownsArgs = true
+	args := &d.base.Job.ProgramArguments
+	original := d.origin.Job.ProgramArguments
+	if len(*args) == 2 && (*args)[0] == "" && len(original) == 0 {
+		*args, d.ownsArgs = original, false
+		return
 	}
-	return d.base.Job.ProgramArguments
+	removeAt(args, original, &d.ownsArgs, index)
 }
 
 // Bubbles' textarea normalizes tabs and CR and drops other control runes.
