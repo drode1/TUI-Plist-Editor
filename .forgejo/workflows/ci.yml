@@ -4,12 +4,8 @@ on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
   pull_request:
-
-permissions:
-  contents: read
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -26,8 +22,6 @@ jobs:
     timeout-minutes: 10
     container:
       image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
-    outputs:
-      release-tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Install dependencies
         run: |
@@ -35,6 +29,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
@@ -44,24 +39,21 @@ jobs:
         shell: bash
         run: |
           go test -mod=readonly ./...
+          python3 -B scripts/version.py check
           python3 -B -m unittest discover -s scripts
           for arch in arm64 amd64; do
             GOOS=darwin GOARCH="$arch" go build -mod=readonly -o "$RUNNER_TEMP/tui-plist-editor-$arch" ./cmd/tui-plist-editor
           done
-      - name: Select stable tag
-        id: tag
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          if python3 -B -c 'import sys; from scripts.release import is_stable_tag; sys.exit(not is_stable_tag(sys.argv[1]))' "$GITHUB_REF_NAME"; then
-            printf 'tag=%s\n' "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-          fi
 
   release:
     needs: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.verify.outputs.release-tag != ''
-    permissions:
-      contents: write
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip ci]')))
+    concurrency:
+      group: release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     container:
@@ -73,16 +65,17 @@ jobs:
           apt-get install -y --no-install-recommends git python3 ca-certificates curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Package release
-        env:
-          RELEASE_TAG: ${{ needs.verify.outputs.release-tag }}
-        run: python3 -B scripts/release.py build "$RELEASE_TAG" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/release"
+      - name: Configure release commit identity
+        run: |
+          git config user.name 'Forgejo Actions'
+          git config user.email 'actions@forgejo.local'
       - name: Publish release
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
@@ -90,4 +83,13 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-        run: python3 -B scripts/release.py publish "$RUNNER_TEMP/release"
+          BREW_GIT_URL: ssh://git@git.eremezov.ru/e.remezov/TUI-Plist_editor.git
+        run: |
+          tag=$(python3 -B scripts/version.py prepare)
+          if [ -z "$tag" ]; then
+            exit 0
+          fi
+          RELEASE_SHA=$(git rev-parse HEAD)
+          export RELEASE_TAG="$tag" RELEASE_SHA
+          python3 -B scripts/release.py build "$RELEASE_TAG" "$RUNNER_TEMP/release"
+          python3 -B scripts/release.py publish "$RUNNER_TEMP/release"
