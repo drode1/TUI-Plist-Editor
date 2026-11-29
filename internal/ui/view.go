@@ -74,7 +74,7 @@ func (m *model) fitEditor() {
 	if stacked {
 		width = g.width() - 2
 		if e.multiline {
-			rows = wrappedRows(e.text, width, min(7, g.rows-2))
+			rows = wrappedRows(e.text, width, min(7, g.rows-sectionRows(m.fieldIndex, f)-1))
 		}
 	}
 	resized := rows != e.height || stacked != e.stacked
@@ -125,8 +125,14 @@ func (m *model) View() tea.View {
 	rightTitle, rightFooter, rightLines := m.rightPane(g)
 	right := frame(rightTitle, rightFooter, rightLines, g.right, g.rows, hasRightFocus)
 	help, actions := m.help()
-	status, style := m.statusLine()
-	footer := style.Render(ansi.Truncate(status, m.width, "…")) + "\n" +
+	var status string
+	if m.search != nil {
+		status = m.search.input.View()
+	} else {
+		text, style := m.statusLine()
+		status = style.Render(text)
+	}
+	footer := ansi.Truncate(status, m.width, "…") + "\n" +
 		ansi.Truncate(help, m.width, "…") + "\n" + ansi.Truncate(actions, m.width, "…")
 	top := bold.Render("tui-plist-editor") + muted.Render("  /  launchd")
 	view := tea.NewView(top + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right) + "\n" + footer)
@@ -172,7 +178,13 @@ func frame(title, footer string, lines []string, width, height int, focused bool
 
 func (m *model) fileLines(g layout) []string {
 	total, index, offset := len(m.jobs), m.index, 0
-	if m.draft != nil && m.draft.create {
+	filtering := m.search != nil && !m.inFields && m.search.query != ""
+	if filtering {
+		total, index = len(m.search.matches), m.search.cursor
+		if total == 0 {
+			return []string{muted.Render(m.lang.Text("No matching files", "Нет совпадений"))}
+		}
+	} else if m.draft != nil && m.draft.create {
 		total, index, offset = total+1, 0, 1
 	}
 	if total == 0 {
@@ -195,12 +207,16 @@ func (m *model) fileLines(g layout) []string {
 			lines = append(lines, pointer+warning.Render(name))
 			continue
 		}
-		cfg := &m.jobs[row-offset]
+		jobIndex := row - offset
+		if filtering {
+			jobIndex = m.search.matches[row]
+		}
+		cfg := &m.jobs[jobIndex]
 		status := muted.Render("○ ")
 		if cfg.Enabled {
 			status = green.Render("● ")
 		}
-		if row == index && m.draft.pending() {
+		if jobIndex == m.index && m.draft.pending() && !m.draft.create {
 			status = warning.Render("* ")
 		}
 		label := fileName(cfg.Job.Label, g.left-13)
@@ -241,37 +257,47 @@ func (m *model) rightPane(g layout) (title, footer string, lines []string) {
 
 // fieldSize counts visual rows, sharing the same geometry for navigation and rendering.
 type fieldSize struct {
-	values           int
-	section, stacked bool
+	values, headings int // Headings include one spacer before all but the first section.
+	stacked          bool
 }
 
 func (s fieldSize) rows() int {
-	n := s.values
-	if s.section {
-		n++
-	}
+	n := s.values + s.headings
 	if s.stacked {
 		n++
 	}
 	return n
 }
 
+func sectionRows(i int, f field) int {
+	switch {
+	case f.section == "":
+		return 0
+	case i == 0:
+		return 1
+	default:
+		return 2
+	}
+}
+
 func (m *model) fieldSize(i int, f field, g layout) fieldSize {
+	headings := sectionRows(i, f)
 	if i == m.fieldIndex && m.editor != nil {
-		return fieldSize{values: m.editor.height, section: f.section != "", stacked: m.editor.stacked}
+		return fieldSize{values: m.editor.height, headings: headings, stacked: m.editor.stacked}
 	}
 	n := max(1, len(f.lines))
 	stacked := n > 1 || (f.kind != addArgumentField && g.inlineWidth(f) < 12)
-	return fieldSize{values: n, section: f.section != "", stacked: stacked}
+	return fieldSize{values: n, headings: headings, stacked: stacked}
 }
 
 func (m *model) fieldBounds(g layout) (start, end, total int) {
 	if m.draft == nil {
 		return 0, 0, 0
 	}
+	selected := m.highlightedField()
 	for i := range m.draft.fieldCount() {
 		next := total + m.fieldSize(i, m.draft.fieldAt(i), g).rows()
-		if i == m.fieldIndex {
+		if i == selected {
 			start, end = total, next
 		}
 		total = next
@@ -312,8 +338,14 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 		if start >= end {
 			break
 		}
-		if size.section {
+		if size.headings == 2 {
 			if start >= top {
+				lines = append(lines, "")
+			}
+			start++
+		}
+		if size.headings != 0 {
+			if start >= top && start < end {
 				lines = append(lines, accent.Bold(true).Render(f.section))
 			}
 			start++
@@ -363,7 +395,7 @@ func (m *model) parameterLines(g layout) ([]string, string) {
 }
 
 func (m *model) fieldLabel(i int, f field) string {
-	if m.inFields && m.fieldIndex == i {
+	if m.inFields && m.highlightedField() == i {
 		return accent.Bold(true).Render("▸ " + f.label())
 	}
 	name := f.label()
@@ -432,6 +464,8 @@ func (m *model) help() (string, string) {
 		return t("y confirm · n / Esc cancel", "y подтвердить · n / Esc отменить"), t("↑↓ / PgUp / PgDn scroll", "↑↓ / PgUp / PgDn прокрутить")
 	case m.doc != nil:
 		return t("Esc back · ↑↓ / PgUp / PgDn scroll", "Esc назад · ↑↓ / PgUp / PgDn прокрутить"), t("←→ scroll plist horizontally", "←→ горизонтальная прокрутка plist")
+	case m.search != nil:
+		return m.searchHelp()
 	case m.editor != nil:
 		keys := t("Ctrl+S save YAML · Esc cancel input", "Ctrl+S сохранить YAML · Esc отменить ввод")
 		f := m.draft.fieldAt(m.fieldIndex)
@@ -446,11 +480,23 @@ func (m *model) help() (string, string) {
 			return t("Enter accept · Tab accept and advance", "Enter принять · Tab принять и дальше"), keys
 		}
 	default:
-		navigation := t("Tab switch pane · ↑↓ select · Enter edit", "Tab панели · ↑↓ выбор · Enter править")
+		navigation := t("/ search · Tab pane · ↑↓ select · Enter edit", "/ поиск · Tab панели · ↑↓ выбор · Enter править")
+		if m.inFields {
+			f := m.draft.fieldAt(m.fieldIndex)
+			switch {
+			case f.kind == scopeField:
+				navigation = t("j/l Scope · / search · ↑↓ select · Tab pane", "j/l область · / поиск · ↑↓ выбор · Tab панели")
+			case f.kind == argumentField && f.arg > 0, f.kind == toggleField, f.value != nil && !f.required:
+				navigation = t("d clear · / search · ↑↓ select · Enter edit", "d очистить · / поиск · ↑↓ выбор · Enter править")
+			}
+		}
 		if m.draft.pending() {
 			return navigation, t("Ctrl+S save · x discard · p plist", "Ctrl+S сохранить · x сбросить · p plist")
 		}
-		return navigation + t(" · n new", " · n новый"), t("p plist · e apply · d disable · r reload · q", "p plist · e применить · d отключить · r обновить · q")
+		if m.inFields {
+			return navigation, t("n new · p plist · e apply · r reload · q quit", "n новый · p plist · e применить · r обновить · q выход")
+		}
+		return navigation, t("Del delete · d disable · e apply · n new · r · q", "Del удалить · d отключить · e применить · n новый · r · q")
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"git.eremezov.ru/e.remezov/tui-plist-editor/internal/job"
 )
 
 // The executable is always listed. Further arguments and the add row are
@@ -17,7 +19,15 @@ const maxInputLines = 10000
 
 func (d *draft) argumentCount() int { return max(1, len(d.base.Job.ProgramArguments)) }
 
-func (d *draft) fieldCount() int { return len(d.fields) + d.argumentCount() }
+func (d *draft) fieldCount() int {
+	n := len(d.fields)
+	if d.base.Scope != job.Daemon {
+		for d.fields[n-1].daemonOnly {
+			n--
+		}
+	}
+	return n + d.argumentCount()
+}
 
 func (d *draft) fieldAt(i int) field {
 	if i <= executableField {
@@ -28,7 +38,7 @@ func (d *draft) fieldAt(i int) field {
 	switch {
 	case index < count:
 		return field{kind: argumentField, arg: index,
-			hint:        d.lang.Text("One literal value. Delete removes this argument.", "Одно значение. Delete удаляет этот аргумент."),
+			hint:        d.lang.Text("One literal value. d or Delete removes it.", "Одно значение. d или Delete удаляет его."),
 			placeholder: d.lang.Text("empty argument", "пустой аргумент")}
 	case index == count:
 		return field{kind: addArgumentField, arg: count,

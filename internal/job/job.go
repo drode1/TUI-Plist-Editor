@@ -19,9 +19,10 @@ const (
 )
 
 type Config struct {
-	Scope   Scope `yaml:"scope"`
-	Enabled bool  `yaml:"enabled"`
-	Job     Job   `yaml:"job"`
+	Scope    Scope `yaml:"scope"`
+	Enabled  bool  `yaml:"enabled"`
+	Job      Job   `yaml:"job"`
+	snapshot *yamlSnapshot
 }
 
 type Job struct {

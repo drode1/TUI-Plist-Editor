@@ -192,7 +192,7 @@ type field struct {
 	kind                             fieldKind
 	value                            *string
 	validate                         func(string) error
-	fixed, daemonOnly                bool
+	required, daemonOnly             bool
 	lines                            []string // Multiline JSON, split only when the value changes.
 	arg                              int
 }
@@ -204,8 +204,7 @@ func (d *draft) changed() bool {
 }
 
 func (f *field) locked(d *draft) bool {
-	return f.fixed && !d.create || f.daemonOnly && d.base.Scope != job.Daemon ||
-		f.kind == addArgumentField && len(d.base.Job.ProgramArguments) == 0
+	return f.kind == addArgumentField && len(d.base.Job.ProgramArguments) == 0
 }
 
 func (f field) label() string {
@@ -216,9 +215,6 @@ func (f field) label() string {
 }
 
 func (f field) display(d *draft) (text string, mutedValue bool) {
-	if f.daemonOnly && d.base.Scope != job.Daemon {
-		return d.lang.Text("daemon only", "только daemon"), true
-	}
 	switch f.kind {
 	case scopeField:
 		return string(d.base.Scope), false
@@ -286,7 +282,7 @@ func fieldsFor(d *draft) []field {
 	j := &d.base.Job
 	t := d.lang.Text
 	fields := []field{
-		{name: "Label", section: t("JOB", "ЗАДАНИЕ"), hint: t("Reverse-DNS ID. Also names the YAML and plist.", "Идентификатор reverse-DNS. Задаёт имя YAML и plist."), placeholder: "com.example.task", value: &j.Label, validate: job.ValidateLabel, fixed: true},
+		{name: "Label", section: t("JOB", "ЗАДАНИЕ"), hint: t("Reverse-DNS ID. Changing it renames the YAML and plist.", "Идентификатор reverse-DNS. Его смена задаёт новое имя YAML и plist."), placeholder: "com.example.task", value: &j.Label, validate: job.ValidateLabel, required: true},
 		{name: "Scope", kind: scopeField},
 		{name: "ProgramArguments", hint: t("Absolute path to the executable. Add arguments below.", "Абсолютный путь к программе. Добавляйте аргументы ниже."), placeholder: "/usr/bin/true", kind: argumentField, validate: job.ValidatePath},
 		{name: "WorkingDirectory", hint: t("Directory the program starts in. Optional.", "Рабочий каталог при запуске. Необязательно."), placeholder: "/path/to/workdir", value: &j.WorkingDirectory, validate: optionalPath},
@@ -297,15 +293,28 @@ func fieldsFor(d *draft) []field {
 		{name: "KeepAlive", hint: t("Keep the job running: true, false, or restart conditions.", "Поддерживать работу: true, false или условия перезапуска."), placeholder: `{"SuccessfulExit":false}`, kind: jsonField, value: &d.keepAlive, validate: check(parseKeepAlive)},
 		{name: "WatchPaths", hint: t("Start on changes to these paths. Events can be missed.", "Запуск при изменении путей. События могут пропускаться."), placeholder: `["/path/to/watch"]`, kind: jsonField, value: &d.watch, validate: check(parsePaths)},
 		{name: "QueueDirectories", hint: t("Run while any listed directory is not empty.", "Работать, пока хотя бы один каталог не пуст."), placeholder: `["/path/to/queue"]`, kind: jsonField, value: &d.queue, validate: check(parsePaths)},
-		{name: "StandardOutPath", section: t("OUTPUT AND ACCOUNT", "ВЫВОД И УЧЁТНАЯ ЗАПИСЬ"), hint: t("Write stdout to this file. Use an absolute path.", "Сохранять stdout в файл. Нужен абсолютный путь."), placeholder: "/path/to/stdout.log", value: &j.StandardOutPath, validate: optionalPath},
+		{name: "StandardOutPath", section: t("OUTPUT", "ВЫВОД"), hint: t("Write stdout to this file. Use an absolute path.", "Сохранять stdout в файл. Нужен абсолютный путь."), placeholder: "/path/to/stdout.log", value: &j.StandardOutPath, validate: optionalPath},
 		{name: "StandardErrorPath", hint: t("Write stderr to this file. Use an absolute path.", "Сохранять stderr в файл. Нужен абсолютный путь."), placeholder: "/path/to/stderr.log", value: &j.StandardErrorPath, validate: optionalPath},
-		{name: "UserName", hint: t("Run a daemon as this user. Defaults to root.", "Пользователь, от которого запускается демон. По умолчанию root."), placeholder: "_www", value: &j.UserName, daemonOnly: true},
+		// Scope-dependent fields must stay at the end of the descriptor list.
+		{name: "UserName", section: t("ACCOUNT", "УЧЁТНАЯ ЗАПИСЬ"), hint: t("Run a daemon as this user. Defaults to root.", "Пользователь, от которого запускается демон. По умолчанию root."), placeholder: "_www", value: &j.UserName, daemonOnly: true},
 		{name: "GroupName", hint: t("Daemon group. Defaults to the user's primary group.", "Группа демона. По умолчанию основная группа пользователя."), placeholder: "wheel", value: &j.GroupName, daemonOnly: true},
 	}
 	for i := range fields {
 		fields[i].split()
 	}
 	return fields
+}
+
+var scopeOrder = [...]job.Scope{job.UserAgent, job.GlobalAgent, job.Daemon}
+
+func (d *draft) cycleScope(step int) {
+	for i, scope := range scopeOrder {
+		if scope == d.base.Scope {
+			d.base.Scope = scopeOrder[(i+step+len(scopeOrder))%len(scopeOrder)]
+			d.dirty = d.changed()
+			return
+		}
+	}
 }
 
 type inlineEditor struct {
@@ -325,13 +334,11 @@ func newEditor(f field, d *draft) *inlineEditor {
 	case scopeField:
 		e.scope = d.base.Scope
 		keys.Select.Filter.SetEnabled(false)
-		selectScope := huh.NewSelect[job.Scope]().
-			Options(
-				huh.NewOption("user-agent", job.UserAgent),
-				huh.NewOption("global-agent", job.GlobalAgent),
-				huh.NewOption("daemon", job.Daemon),
-			).
-			Value(&e.scope)
+		var options [len(scopeOrder)]huh.Option[job.Scope]
+		for i, scope := range scopeOrder {
+			options[i] = huh.NewOption(string(scope), scope)
+		}
+		selectScope := huh.NewSelect[job.Scope]().Options(options[:]...).Value(&e.scope)
 		selectScope.WithKeyMap(keys)
 		e.widget = selectScope.Inline(true)
 	case jsonField:

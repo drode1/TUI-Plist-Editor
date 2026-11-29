@@ -35,6 +35,7 @@ type model struct {
 	problem       error
 	draft         *draft
 	editor        *inlineEditor
+	search        *paneSearch
 	confirm       *request
 	doc           *document
 }
@@ -86,13 +87,6 @@ func (m *model) resetDraft() {
 	m.fieldIndex, m.top = 0, 0
 	if cfg, ok := m.selected(); ok {
 		m.draft = newDraft(cfg, false, m.lang)
-		for i := range m.draft.fieldCount() {
-			f := m.draft.fieldAt(i)
-			if !f.locked(m.draft) {
-				m.fieldIndex = i
-				break
-			}
-		}
 	} else {
 		m.inFields = false
 	}
@@ -114,7 +108,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.doc != nil {
 			m.doc.resize(m.layout())
 		}
-		m.revealField()
+		if m.search != nil {
+			m.fitSearch()
+		} else {
+			m.revealField()
+		}
 		return m, nil
 	case loaded:
 		m.busy = false
@@ -158,6 +156,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy {
 			return m, nil
 		}
+		if m.search != nil {
+			return m, m.updateSearch(msg)
+		}
 		key := msg.String()
 		if key == "ctrl+c" {
 			if m.canLeave() {
@@ -172,6 +173,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.editorKey(msg)
 		}
 		return m, m.screenKey(key)
+	}
+	if m.search != nil && !m.busy {
+		return m, m.updateSearch(msg)
 	}
 	if m.editor != nil && !m.busy {
 		return m, m.updateEditor(msg)
@@ -192,7 +196,19 @@ func (m *model) canLeave() bool {
 }
 
 func (m *model) screenKey(key string) tea.Cmd {
+	if (key == "j" || key == "l") && m.inFields && m.draft.fieldAt(m.fieldIndex).kind == scopeField {
+		step := -1
+		if key == "l" {
+			step = 1
+		}
+		m.draft.cycleScope(step)
+		m.status("")
+		m.revealField()
+		return nil
+	}
 	switch key {
+	case "/":
+		return m.beginSearch()
 	case "q":
 		if m.canLeave() {
 			return tea.Quit
@@ -218,9 +234,16 @@ func (m *model) screenKey(key string) tea.Cmd {
 		}
 	case "p":
 		m.preview()
-	case "e", "d":
-		if m.canLeave() && m.supportedSize() {
-			m.beginRequest(key == "e")
+	case "e":
+		m.beginRequest(enableJob)
+	case "d", "delete", "backspace":
+		switch {
+		case m.inFields:
+			m.clearValue()
+		case key == "d":
+			m.beginRequest(disableJob)
+		default:
+			m.beginRequest(deleteJob)
 		}
 	case "!":
 		if m.problem != nil {
@@ -236,16 +259,6 @@ func (m *model) screenKey(key string) tea.Cmd {
 		m.focusFields(true)
 		if m.inFields {
 			return m.beginEditor()
-		}
-	case "delete", "backspace":
-		if m.inFields {
-			f := m.draft.fieldAt(m.fieldIndex)
-			if f.kind == argumentField && f.arg > 0 {
-				m.draft.removeArgument(f.arg)
-				m.draft.dirty = m.draft.changed()
-				m.status("")
-				m.revealField()
-			}
 		}
 	default:
 		if m.inFields {
@@ -314,18 +327,29 @@ func (m *model) moveFields(key string) {
 	m.revealField()
 }
 
+func (m *model) clearValue() {
+	d := m.draft
+	f := d.fieldAt(m.fieldIndex)
+	switch {
+	case f.kind == argumentField && f.arg > 0:
+		d.removeArgument(f.arg)
+	case f.kind == toggleField:
+		d.base.Job.RunAtLoad = false
+	case f.value != nil && !f.required:
+		*f.value = ""
+		d.fields[d.descriptorIndex(m.fieldIndex)].lines = nil
+	default:
+		return
+	}
+	d.dirty = d.changed()
+	m.status("")
+	m.revealField()
+}
+
 func (m *model) beginEditor() tea.Cmd {
 	f := m.draft.fieldAt(m.fieldIndex)
 	if f.locked(m.draft) {
-		t := m.lang.Text
-		switch {
-		case f.fixed:
-			m.status(t("Label of a saved file cannot change.", "Label сохранённого файла нельзя менять."))
-		case f.daemonOnly:
-			m.status(t("This field is only available for daemons.", "Поле доступно только для daemon."))
-		default:
-			m.status(t("Enter the executable path first.", "Сначала укажите путь к программе."))
-		}
+		m.status(m.lang.Text("Enter the executable path first.", "Сначала укажите путь к программе."))
 		m.revealField()
 		return nil
 	}
@@ -458,8 +482,8 @@ func (m *model) save() tea.Cmd {
 		return nil
 	}
 	create := m.draft.create
-	if !create && cfg.Scope != m.draft.origin.Scope {
-		m.beginScopeMove(cfg)
+	if !create && (cfg.Scope != m.draft.origin.Scope || cfg.Job.Label != m.draft.origin.Job.Label) {
+		m.beginMove(cfg)
 		return nil
 	}
 	m.busy = true

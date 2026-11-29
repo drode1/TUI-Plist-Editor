@@ -44,6 +44,14 @@ func press(m *model, key rune) tea.Cmd {
 	return cmd
 }
 
+func sameJobConfig(a, b job.Config) bool {
+	return a.Scope == b.Scope && a.Enabled == b.Enabled && reflect.DeepEqual(a.Job, b.Job)
+}
+
+func sameJobConfigs(a []job.Config, b job.Config) bool {
+	return len(a) == 1 && sameJobConfig(a[0], b)
+}
+
 func TestToggleStoresOnlySuccessfulOperations(t *testing.T) {
 	store := job.NewStore(t.TempDir(), "")
 	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"}}}
@@ -165,7 +173,7 @@ func TestCreateYAMLFromInlineEditors(t *testing.T) {
 	m.Update(m.Init()())
 
 	press(m, 'n')
-	for _, text := range []string{"com.e.first.yaml", "+ Черновик", "Label", "Scope", "ProgramArguments", "WorkingDirectory", "EnvironmentVariables", "StartCalendarInterval", "StartInterval", "RunAtLoad", "KeepAlive", "WatchPaths", "QueueDirectories", "StandardOutPath", "StandardErrorPath", "UserName", "GroupName"} {
+	for _, text := range []string{"com.e.first.yaml", "+ Черновик", "Label", "Scope", "ProgramArguments", "WorkingDirectory", "EnvironmentVariables", "StartCalendarInterval", "StartInterval", "RunAtLoad", "KeepAlive", "WatchPaths", "QueueDirectories", "StandardOutPath", "StandardErrorPath"} {
 		if !strings.Contains(ansi.Strip(m.View().Content), text) {
 			t.Fatalf("the two panes must show %q while entering a new label", text)
 		}
@@ -283,7 +291,7 @@ func TestNarrowViewportRetainsFileListAndLastFields(t *testing.T) {
 	special(m, tea.KeyTab)
 	special(m, tea.KeyEnd)
 	view := ansi.Strip(m.View().Content)
-	for _, text := range []string{".yaml", "GroupName", "только daemon"} {
+	for _, text := range []string{".yaml", "StandardErrorPath"} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("after scrolling to the last field the viewport is missing %q", text)
 		}
@@ -479,13 +487,13 @@ func TestSavedScopeMoveRetiresOnlyTheOldJob(t *testing.T) {
 				}
 			}
 			special(m, tea.KeyEsc)
-			if got := read(); !reflect.DeepEqual(got, cfg) || manager.calls != 0 {
+			if got := read(); !sameJobConfig(got, cfg) || manager.calls != 0 {
 				t.Fatalf("cancelling the move changed state: %+v, calls %d", got, manager.calls)
 			}
 			manager.err = errors.New("retirement refused")
 			control(m, 's')
 			m.Update(confirm())
-			if got := read(); !reflect.DeepEqual(got, cfg) || !m.draft.pending() || !strings.Contains(m.View().Content, "retirement refused") {
+			if got := read(); !sameJobConfig(got, cfg) || !m.draft.pending() || !strings.Contains(m.View().Content, "retirement refused") {
 				t.Fatalf("failed scope move changed state or lost the draft: %+v, %v", got, m.problem)
 			}
 			manager.err = nil
@@ -500,7 +508,7 @@ func TestSavedScopeMoveRetiresOnlyTheOldJob(t *testing.T) {
 				got.Job.UserName != "" || got.Job.GroupName != "" {
 				t.Fatalf("moved job = %+v", got)
 			}
-			if manager.calls != 2 || manager.enabled || !reflect.DeepEqual(manager.cfg, cfg) {
+			if manager.calls != 2 || manager.enabled || !sameJobConfig(manager.cfg, cfg) {
 				t.Fatalf("move should only disable the original job: %+v, calls %d", manager.cfg, manager.calls)
 			}
 			if tt.from == job.UserAgent {
@@ -629,9 +637,12 @@ func TestEmptyEditorIsCompactAndLocalized(t *testing.T) {
 			}
 			_, fields, ok := strings.Cut(view, "EnvironmentVariables: ")
 			row, rest, _ := strings.Cut(fields, "\n")
+			gap, rest, _ := strings.Cut(rest, "\n")
 			next, _, _ := strings.Cut(rest, "\n")
-			if !ok || !strings.Contains(row, `{"LANG":"en_US.UTF-8"}`) || !strings.Contains(next, tt.schedule) {
-				t.Fatalf("editor must show its placeholder inline with no empty rows:\n%s", view)
+			panes := strings.Split(gap, "│")
+			if !ok || !strings.Contains(row, `{"LANG":"en_US.UTF-8"}`) || len(panes) != 5 ||
+				strings.TrimSpace(panes[3]) != "" || !strings.Contains(next, tt.schedule) {
+				t.Fatalf("editor must stay inline and leave exactly one spacer before the next section:\n%s", view)
 			}
 			if cmd := control(m, 's'); cmd != nil {
 				t.Fatal("an untouched placeholder changed YAML")
@@ -643,7 +654,8 @@ func TestEmptyEditorIsCompactAndLocalized(t *testing.T) {
 func TestArgumentEditingPreservesSpecialValuesAndOrder(t *testing.T) {
 	store := job.NewStore(t.TempDir(), "")
 	cfg := job.Config{Scope: job.UserAgent, Job: job.Job{
-		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true", "existing\tvalue\r", "to delete"},
+		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true", "existing\tvalue\r", "to delete", "also delete"},
+		EnvironmentVariables: map[string]string{"OLD1": "x", "OLD2": "y"},
 	}}
 	if err := store.Save(cfg, true); err != nil {
 		t.Fatal(err)
@@ -657,6 +669,7 @@ func TestArgumentEditingPreservesSpecialValuesAndOrder(t *testing.T) {
 		t.Fatal("opening and accepting a special value changed it")
 	}
 	focusField(t, m, "[2]")
+	press(m, 'd')
 	special(m, tea.KeyDelete)
 	focusField(t, m, "+ Add argument")
 	special(m, tea.KeyEnter)
@@ -667,6 +680,15 @@ func TestArgumentEditingPreservesSpecialValuesAndOrder(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt})
 	paste(m, "two")
 	special(m, tea.KeyEnter)
+	focusField(t, m, "EnvironmentVariables")
+	press(m, 'd')
+	if strings.Contains(ansi.Strip(m.View().Content), "OLD1") {
+		t.Fatal("cleared JSON still appears in the view")
+	}
+	focusField(t, m, "ProgramArguments")
+	press(m, 'd')
+	focusField(t, m, "Label")
+	press(m, 'd')
 	cmd := control(m, 's')
 	if cmd == nil {
 		t.Fatalf("save not scheduled: %v", m.problem)
@@ -678,7 +700,151 @@ func TestArgumentEditingPreservesSpecialValuesAndOrder(t *testing.T) {
 	m.Update(reload())
 	got, _ := m.selected()
 	want := []string{"/usr/bin/true", "existing\tvalue\r", "new\tvalue\r", "one\ntwo"}
-	if !reflect.DeepEqual(got.Job.ProgramArguments, want) {
-		t.Fatalf("saved argv = %#v, want %#v", got.Job.ProgramArguments, want)
+	if !reflect.DeepEqual(got.Job.ProgramArguments, want) || len(got.Job.EnvironmentVariables) != 0 || got.Job.Label != cfg.Job.Label {
+		t.Fatalf("saved job = %+v, want argv %#v, the original Label and no environment", got.Job, want)
+	}
+}
+
+func TestScopeShortcutsShowOnlyDaemonAccountFields(t *testing.T) {
+	m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501, locale.English).(*model)
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
+	m.Update(loaded{jobs: []job.Config{{Scope: job.UserAgent, Job: job.Job{
+		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"},
+	}}}})
+	focusField(t, m, "Scope")
+	check := func(scope job.Scope, visible bool) {
+		t.Helper()
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "▸ Scope: "+string(scope)) {
+			t.Fatalf("Scope should change in place to %q:\n%s", scope, view)
+		}
+		for _, text := range []string{"ACCOUNT", "UserName", "GroupName"} {
+			if strings.Contains(view, text) != visible {
+				t.Fatalf("%s: visibility of %q should be %v", scope, text, visible)
+			}
+		}
+	}
+	check(job.UserAgent, false)
+	press(m, 'l')
+	check(job.GlobalAgent, false)
+	press(m, 'l')
+	check(job.Daemon, true)
+	press(m, 'j')
+	check(job.GlobalAgent, false)
+	press(m, 'j')
+	check(job.UserAgent, false)
+	if cmd := control(m, 's'); cmd != nil {
+		t.Fatal("cycling back to the saved scope should not open a move prompt")
+	}
+	special(m, tea.KeyEnd)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "▸ StandardErrorPath") {
+		t.Fatalf("navigation should end at the last visible field:\n%s", view)
+	}
+}
+
+func TestRenameSavedLabel(t *testing.T) {
+	store := job.NewStore(t.TempDir(), "")
+	cfg := job.Config{Scope: job.UserAgent, Enabled: true, Job: job.Job{
+		Label: "com.example.before", ProgramArguments: []string{"/usr/bin/true", "preserve me"},
+	}}
+	if err := store.Save(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	manager := new(testManager)
+	m := New(t.Context(), store, manager, 501, locale.English).(*model)
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	m.Update(m.Init()())
+
+	focusField(t, m, "Label")
+	special(m, tea.KeyEnter)
+	control(m, 'u')
+	paste(m, "com.example.after")
+	if cmd := control(m, 's'); cmd != nil {
+		t.Fatal("renaming should require confirmation before touching launchd or YAML")
+	}
+	for _, text := range []string{"Rename Label", "com.example.before → com.example.after", "com.example.before.plist", "com.example.after.plist"} {
+		if !strings.Contains(ansi.Strip(m.View().Content), text) {
+			t.Fatalf("rename confirmation missing %q", text)
+		}
+	}
+	special(m, tea.KeyEsc)
+	if list, err := store.List(); err != nil || !sameJobConfigs(list, cfg) || manager.calls != 0 {
+		t.Fatalf("cancel changed a saved job: %+v, %v, calls %d", list, err, manager.calls)
+	}
+
+	control(m, 's')
+	cmd := press(m, 'y')
+	if cmd == nil {
+		t.Fatal("could not confirm rename")
+	}
+	_, reload := m.Update(cmd())
+	if reload == nil {
+		t.Fatalf("rename failed: %v", m.problem)
+	}
+	m.Update(reload())
+	got, ok := m.selected()
+	if !ok || len(m.jobs) != 1 || got.Enabled || got.Scope != cfg.Scope || got.Job.Label != "com.example.after" ||
+		!reflect.DeepEqual(got.Job.ProgramArguments, cfg.Job.ProgramArguments) {
+		t.Fatalf("incorrect renamed job selected: %+v", m.jobs)
+	}
+	if manager.calls != 1 || manager.enabled || !sameJobConfig(manager.cfg, cfg) {
+		t.Fatalf("rename must only retire the old job, got %+v (%d calls)", manager.cfg, manager.calls)
+	}
+}
+
+func TestDeleteTheLastFile(t *testing.T) {
+	store := job.NewStore(t.TempDir(), "")
+	cfg := job.Config{Scope: job.UserAgent, Enabled: true, Job: job.Job{
+		Label: "com.example.last", ProgramArguments: []string{"/usr/bin/true"},
+	}}
+	if err := store.Save(cfg, true); err != nil {
+		t.Fatal(err)
+	}
+	manager := new(testManager)
+	m := New(t.Context(), store, manager, 501, locale.English).(*model)
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	m.Update(m.Init()())
+
+	press(m, 'd')
+	if !strings.Contains(m.View().Content, "YAML is kept") {
+		t.Fatal("d on the left should still disable without deleting")
+	}
+	special(m, tea.KeyEsc)
+	if cmd := special(m, tea.KeyBackspace); cmd != nil || !strings.Contains(m.View().Content, "Delete this YAML permanently?") {
+		t.Fatal("Backspace should only open a confirmation")
+	}
+	special(m, tea.KeyEsc)
+	if list, err := store.List(); err != nil || !sameJobConfigs(list, cfg) || manager.calls != 0 {
+		t.Fatalf("cancelling deletion changed saved state: %+v, %v, calls %d", list, err, manager.calls)
+	}
+	confirm := func() tea.Msg {
+		t.Helper()
+		special(m, tea.KeyDelete)
+		cmd := press(m, 'y')
+		if cmd == nil {
+			t.Fatal("Delete did not offer confirmation on the last job")
+		}
+		return cmd()
+	}
+	manager.err = errors.New("retirement refused")
+	m.Update(confirm())
+	if list, err := store.List(); err != nil || !sameJobConfigs(list, cfg) || !strings.Contains(m.View().Content, "retirement refused") {
+		t.Fatalf("failed retirement must preserve YAML and show the error: %+v, %v", list, err)
+	}
+	manager.err = nil
+	_, reload := m.Update(confirm())
+	if reload == nil {
+		t.Fatalf("deletion failed: %v", m.problem)
+	}
+	m.Update(reload())
+	if list, err := store.List(); err != nil || len(list) != 0 {
+		t.Fatalf("the last YAML is still present: %+v, %v", list, err)
+	}
+	if _, ok := m.selected(); ok || !strings.Contains(m.View().Content, "No YAML files") ||
+		manager.calls != 2 || manager.enabled || !sameJobConfig(manager.cfg, cfg) {
+		t.Fatal("deleting the last file must retire the old job and leave the empty file pane")
+	}
+	if cmd := special(m, tea.KeyDelete); cmd != nil || m.confirm != nil {
+		t.Fatal("deleting on an empty list should have no effect")
 	}
 }
