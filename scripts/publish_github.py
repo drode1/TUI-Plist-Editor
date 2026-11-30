@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from release import ARCHES, CHECKSUMS, archive_name, checksum_list, checksums, require_sha, require_tag
+
+
+def gh(*args):
+    return subprocess.check_output(["gh", *args], text=True)
+
+
+def api(endpoint, *args):
+    return json.loads(gh("api", endpoint, *args))
+
+
+def find_release(repo, tag):
+    # The published-by-tag endpoint cannot be used to discover drafts.
+    pages = api(f"repos/{repo}/releases?per_page=100", "--paginate", "--slurp")
+    matches = [release for page in pages for release in page if release["tag_name"] == tag]
+    if len(matches) > 1:
+        raise ValueError(f"Multiple releases match {tag}.")
+    return next(iter(matches), None)
+
+
+def verify_assets(repo, release_id, expected):
+    endpoint = f"repos/{repo}/releases/{release_id}/assets?per_page=100"
+    pages = api(endpoint, "--paginate", "--slurp")
+    found = set()
+    for page in pages:
+        for asset in page:
+            name = asset["name"]
+            if (name in found or name not in expected or asset["state"] != "uploaded"
+                    or asset.get("digest") != expected[name]):
+                raise ValueError(f"Conflicting asset in GitHub release: {name!r}.")
+            found.add(name)
+    return expected.keys() - found
+
+
+def require_current_tag(repo, tag, sha):
+    target = api(f"repos/{repo}/git/ref/tags/{tag}")["object"]
+    while target["type"] == "tag":
+        tag_sha = require_sha(target["sha"])
+        target = api(f"repos/{repo}/git/tags/{tag_sha}")["object"]
+    if target["type"] != "commit" or target["sha"] != sha:
+        raise ValueError(f"The remote tag {tag} no longer points to {sha}.")
+
+
+def publish(repo, tag, sha, output):
+    require_tag(tag)
+    require_sha(sha)
+    for arch in ARCHES:
+        archive = output / archive_name(tag, arch)
+        if not archive.stat().st_size:
+            raise ValueError(f"Empty release archive: {archive.name!r}.")
+    digests = checksums(output, tag)
+    manifest = (output / CHECKSUMS).read_bytes()
+    if manifest != checksum_list(tag, digests).encode("ascii"):
+        raise ValueError(f"{CHECKSUMS} does not match the release archives.")
+    expected = {archive_name(tag, arch): f"sha256:{digest}" for arch, digest in digests.items()}
+    expected[CHECKSUMS] = "sha256:" + hashlib.sha256(manifest).hexdigest()
+
+    require_current_tag(repo, tag, sha)
+    release = find_release(repo, tag)
+    if release is None:
+        gh("release", "create", tag, "--repo", repo, "--draft", "--verify-tag",
+           "--target", sha, "--title", f"Выпустил {tag}",
+           "--notes", "Собрал архивы для macOS arm64 и amd64. Приложил SHA-256.")
+        release = find_release(repo, tag)
+        if release is None:
+            raise ValueError(f"Could not find the new draft for {tag}.")
+    if release["prerelease"]:
+        raise ValueError(f"A prerelease already exists for {tag}.")
+
+    release_id = release["id"]
+    missing = verify_assets(repo, release_id, expected)
+    if not release["draft"]:
+        if missing:
+            raise ValueError(f"The published release for {tag} is missing required assets.")
+        print(release["html_url"])
+        return
+
+    if missing:
+        gh("release", "upload", tag, "--repo", repo,
+           *(str(output / name) for name in sorted(missing)))
+        if verify_assets(repo, release_id, expected):
+            raise ValueError(f"The draft for {tag} is missing required assets after upload.")
+    require_current_tag(repo, tag, sha)
+    published = api(f"repos/{repo}/releases/{release_id}", "--method", "PATCH", "-F", "draft=false")
+    if (published.get("id") != release_id or published.get("draft") is not False
+            or published.get("tag_name") != tag or published.get("prerelease") is not False):
+        raise ValueError(f"GitHub did not confirm publication of {tag}.")
+    print(published["html_url"])
+
+
+def main():
+    try:
+        publish(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"],
+                os.environ["GITHUB_SHA"], Path(sys.argv[1]))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"GitHub release failed: {error}")
+
+
+if __name__ == "__main__":
+    main()

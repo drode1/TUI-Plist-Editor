@@ -1,0 +1,96 @@
+name: CI
+run-name: CI / ${{ github.event_name }} / ${{ github.ref_name }}
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Forgejo release commits contain [skip ci], which suppresses push workflows.
+  create:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GO_VERSION: '1.27.4'
+  GOTOOLCHAIN: local
+  CGO_ENABLED: '0'
+
+jobs:
+  verify:
+    if: >-
+      github.server_url == 'https://github.com' &&
+      (github.event_name != 'create' ||
+       (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      stable_tag: ${{ steps.tag.outputs.stable_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Test and cross-build
+        run: |
+          go test -mod=readonly ./...
+          python3 -B scripts/version.py check
+          python3 -B -m unittest discover -s scripts
+          for arch in arm64 amd64; do
+            GOOS=darwin GOARCH="$arch" go build -mod=readonly -o "$RUNNER_TEMP/tui-plist-editor-$arch" ./cmd/tui-plist-editor
+          done
+      - name: Verify stable release tag
+        id: tag
+        if: github.ref_type == 'tag'
+        run: |
+          number='(0|[1-9][0-9]*)'
+          if [[ $GITHUB_REF_NAME =~ ^v$number\.$number\.$number$ ]]; then
+            if [[ $GITHUB_REF_NAME != "v$(< VERSION)" ]]; then
+              echo 'The release tag must match VERSION.' >&2
+              exit 1
+            fi
+            echo 'stable_tag=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: verify
+    if: >-
+      github.server_url == 'https://github.com' &&
+      needs.verify.outputs.stable_tag == 'true' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'create')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build release archives
+        run: python3 -B scripts/release.py build "$GITHUB_REF_NAME" "$RUNNER_TEMP/release"
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/publish_github.py "$RUNNER_TEMP/release"
