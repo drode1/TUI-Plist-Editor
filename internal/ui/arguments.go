@@ -9,9 +9,9 @@ import (
 	"github.com/drode1/TUI-Plist-Editor/internal/job"
 )
 
-// Label, Scope and the ProgramArguments group lead the form. Search uses their positions.
+// Search uses the positions of the leading fields and ProgramArguments.
 const (
-	programArgumentsField = 2
+	programArgumentsField = 3
 	executableField       = programArgumentsField + 1
 )
 

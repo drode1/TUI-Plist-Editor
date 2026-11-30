@@ -88,7 +88,7 @@ func (m *model) matchSearch() {
 		return
 	}
 	cfg := &m.draft.base
-	for i, value := range [...]string{cfg.Job.Label, string(cfg.Scope)} {
+	for i, value := range [...]string{cfg.Job.Label, cfg.Job.DisplayName, string(cfg.Scope)} {
 		if contains(m.draft.fieldAt(i).name) || contains(value) {
 			s.matches = append(s.matches, i)
 		}

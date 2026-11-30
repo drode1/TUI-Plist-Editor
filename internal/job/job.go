@@ -27,6 +27,7 @@ type Config struct {
 
 type Job struct {
 	Label                 string            `yaml:"Label"`
+	DisplayName           string            `yaml:"DisplayName,omitempty"`
 	ProgramArguments      []string          `yaml:"ProgramArguments"`
 	WorkingDirectory      string            `yaml:"WorkingDirectory,omitempty"`
 	EnvironmentVariables  map[string]string `yaml:"EnvironmentVariables,omitempty"`
@@ -81,6 +82,17 @@ func ValidatePath(path string) error {
 	return nil
 }
 
+func ValidateDisplayName(name string) error {
+	if name == "" {
+		return nil
+	}
+	if len(name) > 255 || strings.TrimSpace(name) != name || strings.HasPrefix(name, ".") ||
+		strings.ContainsAny(name, "/:") || strings.ContainsFunc(name, unicode.IsControl) || !xmlString(name) {
+		return locale.Errorf("DisplayName: enter a filename up to 255 bytes without /, :, control characters, a leading dot or spaces at the ends", "DisplayName: нужно имя файла до 255 байт без /, :, управляющих символов, точки в начале и пробелов по краям")
+	}
+	return nil
+}
+
 // ValidateEnvironmentVariable checks one literal name and value for launchd.
 func ValidateEnvironmentVariable(name, value string) error {
 	if name == "" || strings.ContainsRune(name, '=') || strings.ContainsFunc(name, unicode.IsControl) || !xmlString(name) {
@@ -97,6 +109,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	j := &c.Job
+	if err := ValidateDisplayName(j.DisplayName); err != nil {
+		return err
+	}
 	if len(j.ProgramArguments) == 0 {
 		return locale.Errorf("ProgramArguments: enter an executable", "ProgramArguments: укажите исполняемый файл")
 	}

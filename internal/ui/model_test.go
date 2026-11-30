@@ -32,6 +32,10 @@ func (*testManager) Target(cfg job.Config) (string, error) {
 	return filepath.Join(dir, cfg.Job.Label+".plist"), nil
 }
 
+func (*testManager) Preview(cfg job.Config) ([]byte, error) {
+	return job.Plist(cfg, 501, "")
+}
+
 func (m *testManager) Apply(_ context.Context, cfg job.Config, enable bool) error {
 	m.calls++
 	m.enabled = enable
@@ -202,7 +206,7 @@ func TestCreateYAMLFromInlineEditors(t *testing.T) {
 	m.Update(m.Init()())
 
 	press(m, 'n')
-	for _, text := range []string{"com.e.first.yaml", "+ Черновик", "Label", "Scope", "ProgramArguments", "WorkingDirectory", "EnvironmentVariables", "StartCalendarInterval", "StartInterval", "RunAtLoad", "KeepAlive", "WatchPaths", "QueueDirectories", "StandardOutPath", "StandardErrorPath"} {
+	for _, text := range []string{"com.e.first.yaml", "+ Черновик", "Label", "DisplayName", "Scope", "ProgramArguments", "WorkingDirectory", "EnvironmentVariables", "StartCalendarInterval", "StartInterval", "RunAtLoad", "KeepAlive", "WatchPaths", "QueueDirectories", "StandardOutPath", "StandardErrorPath"} {
 		if !strings.Contains(ansi.Strip(m.View().Content), text) {
 			t.Fatalf("the two panes must show %q while entering a new label", text)
 		}
@@ -775,7 +779,7 @@ func TestArgumentEditingPreservesSpecialValuesAndOrder(t *testing.T) {
 
 func TestScopeShortcutsShowOnlyDaemonAccountFields(t *testing.T) {
 	m := New(t.Context(), job.NewStore(t.TempDir(), ""), new(testManager), 501, locale.English).(*model)
-	m.Update(tea.WindowSizeMsg{Width: 110, Height: 34})
+	m.Update(tea.WindowSizeMsg{Width: 110, Height: 36})
 	m.Update(loaded{jobs: []job.Config{{Scope: job.UserAgent, Job: job.Job{
 		Label: "com.example.task", ProgramArguments: []string{"/usr/bin/true"},
 	}}}})

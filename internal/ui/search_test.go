@@ -65,7 +65,7 @@ func TestSearchFieldsPreviewsWithoutChangingDraft(t *testing.T) {
 	args := make([]string, 30)
 	args[0], args[1], args[29] = "/usr/bin/tool", "--first-needle", "--last-needle"
 	m := &model{width: 80, height: 14, lang: locale.English, jobs: []job.Config{{
-		Scope: job.UserAgent, Job: job.Job{Label: "com.example.search", ProgramArguments: args},
+		Scope: job.UserAgent, Job: job.Job{Label: "com.example.search", DisplayName: "Photo Backup", ProgramArguments: args},
 	}}}
 	m.resetDraft()
 	m.focusFields(true)
@@ -83,8 +83,10 @@ func TestSearchFieldsPreviewsWithoutChangingDraft(t *testing.T) {
 	}{
 		{"LAB", []int{0}},
 		{"EXAMPLE.DRAFT", []int{0}},
-		{"SCO", []int{1}},
-		{"USER-AGENT", []int{1}},
+		{"DISPLAYNAME", []int{1}},
+		{"PHOTO BACKUP", []int{1}},
+		{"SCO", []int{2}},
+		{"USER-AGENT", []int{2}},
 		{"GRAMARG", []int{programArgumentsField}},
 		{"/USR/BIN/TOOL", []int{executableField}},
 		{"NEEDLE", []int{executableField + 1, executableField + 29}},

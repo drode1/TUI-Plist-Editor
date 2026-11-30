@@ -64,6 +64,15 @@ func (m *Manager) Target(cfg job.Config) (string, error) {
 	return filepath.Join(dir, cfg.Job.Label+".plist"), nil
 }
 
+// Preview renders the same plist as Apply without installing any files.
+func (m *Manager) Preview(cfg job.Config) ([]byte, error) {
+	target, err := m.Target(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return job.Plist(cfg, m.uid, m.launcher(cfg, target).path)
+}
+
 func (m *Manager) Apply(ctx context.Context, cfg job.Config, enable bool) error {
 	if runtime.GOOS != "darwin" {
 		return locale.Errorf("launchd operations are only available on macOS", "операции launchd доступны только в macOS")
@@ -81,9 +90,10 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 	if err != nil {
 		return err
 	}
+	launcher := m.launcher(cfg, target)
 	var data []byte
 	if enable {
-		data, err = job.Plist(cfg, m.uid)
+		data, err = job.Plist(cfg, m.uid, launcher.path)
 		if err != nil {
 			return err
 		}
@@ -127,6 +137,11 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 			return err
 		}
 		defer os.RemoveAll(filepath.Dir(stage))
+		if launcher.path != "" {
+			if err := m.installLauncher(ctx, cfg.Scope, launcher, stage); err != nil {
+				return err
+			}
+		}
 	}
 
 	var before os.FileInfo
@@ -146,17 +161,16 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 		return locale.Errorf("plist was not changed by the application after processing domains: %s", "plist не изменён приложением после обработки доменов: %s", err)
 	}
 	if !enable {
-		if current == nil {
-			return nil
+		if current != nil {
+			if err := m.remove(ctx, cfg.Scope, target); err != nil {
+				return locale.Errorf("job unloaded from checked domains, plist removal was not confirmed: %s", "задание выгружено из проверенных доменов, удаление plist не подтверждено: %s", err)
+			}
 		}
-		if err := m.remove(ctx, cfg.Scope, target); err != nil {
-			return locale.Errorf("job unloaded from checked domains, plist removal was not confirmed: %s", "задание выгружено из проверенных доменов, удаление plist не подтверждено: %s", err)
-		}
-		return nil
+		return m.pruneLaunchers(ctx, cfg.Scope, launcher, "")
 	}
 
 	if current == nil || !bytes.Equal(data, current.data) {
-		if err := m.install(ctx, cfg.Scope, target, stage, data, before); err != nil {
+		if err := m.install(ctx, cfg.Scope, target, stage, data, before, false); err != nil {
 			if current == nil {
 				return m.freshFailure(ctx, cfg, target, domains, data, err)
 			}
@@ -171,7 +185,7 @@ func (m *Manager) apply(ctx context.Context, cfg job.Config, enable bool) error 
 			return locale.Errorf("new plist installed and may load automatically. Processed %d of %d domains, apply again: %s", "новый plist установлен и может загрузиться автоматически. Обработано %d из %d доменов, повторите применение: %s", i, len(domains), err)
 		}
 	}
-	return nil
+	return m.pruneLaunchers(ctx, cfg.Scope, launcher, launcher.path)
 }
 
 func (m *Manager) checkDestination(ctx context.Context, scope job.Scope, target string) error {
@@ -332,10 +346,17 @@ func (m *Manager) stage(ctx context.Context, data []byte) (string, error) {
 	return path, nil
 }
 
-func (m *Manager) install(ctx context.Context, scope job.Scope, target, stage string, data []byte, before os.FileInfo) error {
+func (m *Manager) install(ctx context.Context, scope job.Scope, target, stage string, data []byte, before os.FileInfo, runnable bool) error {
 	if scope != job.UserAgent {
-		if _, err := m.systemCommand(ctx, scope, false, "/usr/bin/install", "-S", "-o", "root", "-g", "wheel", "-m", "0644", stage, target); err != nil {
-			return locale.Errorf("installing plist %q: %s", "установка plist %q: %s", target, err)
+		mode := "0644"
+		if runnable {
+			mode = "0755"
+		}
+		if err := unchanged(target, before); err != nil {
+			return err
+		}
+		if _, err := m.systemCommand(ctx, scope, false, "/usr/bin/install", "-S", "-o", "root", "-g", "wheel", "-m", mode, stage, target); err != nil {
+			return locale.Errorf("installing file %q: %s", "установка файла %q: %s", target, err)
 		}
 		return nil
 	}
@@ -347,18 +368,21 @@ func (m *Manager) install(ctx context.Context, scope job.Scope, target, stage st
 	}
 	f, err := os.CreateTemp(filepath.Dir(target), ".tui-plist-editor-")
 	if err != nil {
-		return filesystemError("preparing plist installation", "подготовка к установке plist", target, err)
+		return filesystemError("preparing file installation", "подготовка к установке файла", target, err)
 	}
 	defer os.Remove(f.Name())
 	_, writeErr := f.Write(data)
+	if writeErr == nil && runnable {
+		writeErr = f.Chmod(0700)
+	}
 	if err := errors.Join(writeErr, f.Close()); err != nil {
-		return filesystemError("writing plist", "запись plist", target, err)
+		return filesystemError("writing file", "запись файла", target, err)
 	}
 	if err := unchanged(target, before); err != nil {
 		return err
 	}
 	if err := os.Rename(f.Name(), target); err != nil {
-		return filesystemError("installing plist", "установка plist", target, err)
+		return filesystemError("installing file", "установка файла", target, err)
 	}
 	return nil
 }
@@ -369,12 +393,12 @@ func (m *Manager) remove(ctx context.Context, scope job.Scope, target string) er
 			return err
 		}
 		if err := os.Remove(target); err != nil {
-			return filesystemError("removing plist", "удаление plist", target, err)
+			return filesystemError("removing file", "удаление файла", target, err)
 		}
 		return nil
 	}
 	if _, err := m.systemCommand(ctx, scope, false, "/bin/rm", target); err != nil {
-		return locale.Errorf("removing plist %q: %s", "удаление plist %q: %s", target, err)
+		return locale.Errorf("removing file %q: %s", "удаление файла %q: %s", target, err)
 	}
 	return nil
 }
@@ -402,7 +426,7 @@ func (m *Manager) undoFresh(ctx context.Context, cfg job.Config, target string, 
 				return err
 			}
 		}
-		return nil
+		return m.pruneLaunchers(ctx, cfg.Scope, m.launcher(cfg, target), "")
 	}
 	if !bytes.Equal(current.data, data) {
 		return locale.Errorf("plist changed during application: %q", "plist изменился во время применения: %q", target)
@@ -423,7 +447,10 @@ func (m *Manager) undoFresh(ctx context.Context, cfg job.Config, target string, 
 	if err := unchanged(target, current.info); err != nil {
 		return err
 	}
-	return m.remove(ctx, cfg.Scope, target)
+	if err := m.remove(ctx, cfg.Scope, target); err != nil {
+		return err
+	}
+	return m.pruneLaunchers(ctx, cfg.Scope, m.launcher(cfg, target), "")
 }
 
 func filesystemError(en, ru, path string, err error) error {

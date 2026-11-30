@@ -334,6 +334,7 @@ func fieldsFor(d *draft) []field {
 	t := d.lang.Text
 	fields := []field{
 		{name: "Label", section: t("JOB", "ЗАДАНИЕ"), hint: t("Reverse-DNS ID. Changing it renames the YAML and plist.", "Идентификатор reverse-DNS. Его смена задаёт новое имя YAML и plist."), placeholder: "com.example.task", value: &j.Label, validate: job.ValidateLabel, required: true},
+		{name: "DisplayName", hint: t("Optional name for this job in macOS Login Items. Does not change Label.", "Необязательное имя задания в объектах входа macOS. Не меняет Label."), placeholder: t("Photo Backup", "Резервная копия фото"), value: &j.DisplayName, validate: job.ValidateDisplayName},
 		{name: "Scope", kind: scopeField},
 		{name: "ProgramArguments", hint: t("Enter adds an argument. Select [0] to edit the executable.", "Enter добавляет аргумент. Путь к программе задаётся в строке [0]."), kind: listField, list: argvList},
 		{name: "WorkingDirectory", hint: t("Directory the program starts in. Optional.", "Рабочий каталог при запуске. Необязательно."), placeholder: "/path/to/workdir", value: &j.WorkingDirectory, validate: optionalPath},

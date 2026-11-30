@@ -37,7 +37,7 @@ func decode(t *testing.T, text string) Config {
 
 func TestPlistTypesAndEscaping(t *testing.T) {
 	cfg := decode(t, exampleJob)
-	data, err := Plist(cfg, 501)
+	data, err := Plist(cfg, 501, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ job:
   StartCalendarInterval: {Hour: 0, Minute: 0}
   KeepAlive: false
 `)
-	data, err := Plist(cfg, 501)
+	data, err := Plist(cfg, 501, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,12 +118,28 @@ func TestInvalidJobs(t *testing.T) {
 			var cfg Config
 			err := decodeYAML(strings.NewReader(input), &cfg)
 			if err == nil {
-				_, err = Plist(cfg, 501)
+				_, err = Plist(cfg, 501, "")
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.inError) {
 				t.Fatalf("error = %v, want %q", err, tc.inError)
 			}
 		})
+	}
+}
+
+func TestDisplayNameIsAVisibleFilename(t *testing.T) {
+	cfg := decode(t, exampleJob)
+	for _, name := range []string{"", "Ежедневная проверка", "Backup & Sync"} {
+		cfg.Job.DisplayName = name
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("name %q rejected: %v", name, err)
+		}
+	}
+	for _, name := range []string{"../outside", ".hidden", "dir/name", "name:part", " leading", "trailing ", "two\nlines", strings.Repeat("я", 128)} {
+		cfg.Job.DisplayName = name
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "DisplayName") {
+			t.Errorf("name %q: expected a DisplayName error, got %v", name, err)
+		}
 	}
 }
 

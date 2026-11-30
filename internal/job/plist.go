@@ -22,9 +22,16 @@ func OwnsPlist(data []byte, cfg Config, uid int) bool {
 	return ok && bytes.HasPrefix(rest, []byte(marker(cfg, uid)))
 }
 
-func Plist(cfg Config, uid int) ([]byte, error) {
+// Plist renders the job. launcher is the absolute path to the named entry
+// point, or empty for jobs that launch the configured program directly.
+func Plist(cfg Config, uid int, launcher string) ([]byte, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+	if launcher != "" {
+		if err := ValidatePath(launcher); err != nil {
+			return nil, err
+		}
 	}
 	j := &cfg.Job
 	var p plistWriter
@@ -33,7 +40,15 @@ func Plist(cfg Config, uid int) ([]byte, error) {
 	p.WriteString("<plist version=\"1.0\">\n")
 	p.open("dict")
 	p.stringField("Label", j.Label)
-	p.list("ProgramArguments", j.ProgramArguments)
+	p.text("key", "ProgramArguments")
+	p.open("array")
+	if launcher != "" {
+		p.text("string", launcher)
+	}
+	for _, arg := range j.ProgramArguments {
+		p.text("string", arg)
+	}
+	p.close("array")
 	p.stringField("WorkingDirectory", j.WorkingDirectory)
 	if len(j.EnvironmentVariables) != 0 {
 		p.text("key", "EnvironmentVariables")

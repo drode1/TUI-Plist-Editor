@@ -14,6 +14,7 @@ import (
 
 type Manager interface {
 	Target(job.Config) (string, error)
+	Preview(job.Config) ([]byte, error)
 	Apply(context.Context, job.Config, bool) error
 }
 
@@ -610,7 +611,7 @@ func (m *model) preview() {
 		m.showError(err)
 		return
 	}
-	data, err := job.Plist(cfg, m.uid)
+	data, err := m.manager.Preview(cfg)
 	if err != nil {
 		m.showError(err)
 		return

@@ -182,11 +182,11 @@ func TestDraftCollectionRowsAndRoundTrip(t *testing.T) {
 	if err != nil || len(loaded) != 1 || !reflect.DeepEqual(loaded[0].Job, j) {
 		t.Fatalf("YAML round trip: %+v, %v", loaded, err)
 	}
-	plist, err := job.Plist(cfg, 501)
+	plist, err := job.Plist(cfg, 501, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadedPlist, err := job.Plist(loaded[0], 501)
+	loadedPlist, err := job.Plist(loaded[0], 501, "")
 	if err != nil || !bytes.Equal(plist, loadedPlist) {
 		t.Fatalf("plist differs after round trip: %v\n%s\n%s", err, plist, loadedPlist)
 	}

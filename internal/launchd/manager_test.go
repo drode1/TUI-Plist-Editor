@@ -133,11 +133,32 @@ func (f *fakeLaunchd) run(ctx context.Context, capture bool, command string, arg
 		assertMode(f.t, args[2], 0600)
 		return nil, f.lintErr
 	case "/usr/bin/install":
-		if capture || len(args) != 9 || !slices.Equal(args[:7], []string{"-S", "-o", "root", "-g", "wheel", "-m", "0644"}) {
+		if capture || len(args) != 9 || !slices.Equal(args[:6], []string{"-S", "-o", "root", "-g", "wheel", "-m"}) {
 			f.t.Fatalf("unexpected install invocation: %q", args)
 		}
-		f.mutations = append(f.mutations, "install")
-		return nil, os.WriteFile(args[8], readForTest(f.t, args[7]), 0644)
+		switch args[6] {
+		case "0644":
+			f.mutations = append(f.mutations, "install")
+			return nil, os.WriteFile(args[8], readForTest(f.t, args[7]), 0644)
+		case "0755":
+			f.mutations = append(f.mutations, "install launcher")
+			return nil, os.WriteFile(args[8], readForTest(f.t, args[7]), 0755)
+		default:
+			f.t.Fatalf("unexpected install mode: %q", args)
+			return nil, nil
+		}
+	case "/bin/mkdir":
+		if capture || len(args) != 3 || !slices.Equal(args[:2], []string{"-m", "0755"}) {
+			f.t.Fatalf("unexpected mkdir invocation: %q", args)
+		}
+		f.mutations = append(f.mutations, "mkdir")
+		return nil, os.Mkdir(args[2], 0755)
+	case "/bin/rmdir":
+		if capture || len(args) != 1 {
+			f.t.Fatalf("unexpected rmdir invocation: %q", args)
+		}
+		f.mutations = append(f.mutations, "rmdir")
+		return nil, os.Remove(args[0])
 	case "/bin/rm":
 		if capture || len(args) != 1 {
 			f.t.Fatalf("unexpected rm invocation: %q", args)
@@ -317,7 +338,7 @@ func TestGlobalAgentPreflightsEveryLoadedService(t *testing.T) {
 	m, f, cfg, target := newFixture(t, job.GlobalAgent)
 	f.processes = "501 502\n"
 	f.active["gui/501"], f.active["gui/502"] = true, true
-	data, err := job.Plist(cfg, m.uid)
+	data, err := job.Plist(cfg, m.uid, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +399,7 @@ func TestUnmanagedFilesAreNotChanged(t *testing.T) {
 					uid++
 				}
 				var err error
-				data, err = job.Plist(cfg, uid)
+				data, err = job.Plist(cfg, uid, "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -551,7 +572,7 @@ func TestDaemonUpdateDoesNotExecuteOldVersionOnFailure(t *testing.T) {
 		t.Fatalf("apply error = %v", err)
 	}
 	assertMutations(t, f, "bootout system/"+testLabel, "install", "bootstrap system")
-	want, err := job.Plist(cfg, m.uid)
+	want, err := job.Plist(cfg, m.uid, "")
 	if err != nil {
 		t.Fatal(err)
 	}
