@@ -6,11 +6,6 @@ on:
       - main
   pull_request:
   workflow_dispatch:
-    inputs:
-      migrate_legacy_tags:
-        description: Перенести исторические выпуски на существующие brew-теги
-        type: boolean
-        default: false
 
 concurrency:
   group: ci-linux-${{ github.ref }}
@@ -81,7 +76,6 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MIGRATE_LEGACY_TAGS: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[migrate-brew-tags]')) || (github.event_name == 'workflow_dispatch' && inputs.migrate_legacy_tags) }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_SHA: ${{ github.sha }}
@@ -89,9 +83,6 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           BREW_GIT_URL: ${{ vars.BREW_GIT_URL }}
         run: |
-          if [ "$MIGRATE_LEGACY_TAGS" = true ]; then
-            python3 -B scripts/migrate_release_tags.py
-          fi
           tag=$(python3 -B scripts/version.py prepare)
           if [ -z "$tag" ]; then
             exit 0
