@@ -11,42 +11,57 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  GO_VERSION: '1.27.4'
-  GOTOOLCHAIN: local
-  CGO_ENABLED: '0'
-
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     container:
       image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
+    env:
+      CARGO_HOME: ${{ github.workspace }}/target/cargo-home
+      RUSTUP_HOME: ${{ github.workspace }}/target/rustup
     steps:
-      - name: Install dependencies
+      - name: Install system dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git python3 ca-certificates
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Test and build
-        shell: bash
+      - name: Set up Rust
         run: |
-          go test -mod=readonly ./...
+          mkdir -p "$CARGO_HOME"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain 1.100.1 --profile minimal
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+      - name: Test core and release automation
+        run: |
+          cargo test --locked -p plist-editor-core
           python3 -B scripts/version.py check
           python3 -B -m unittest discover -s scripts
-          for arch in arm64 amd64; do
-            GOOS=darwin GOARCH="$arch" go build -mod=readonly -o "$RUNNER_TEMP/tui-plist-editor-$arch" ./cmd/tui-plist-editor
-          done
+
+  ui-check:
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_HOME: ${{ github.workspace }}/target/cargo-home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test the terminal editor on macOS
+        run: |
+          test "$(uname -m)" = arm64
+          rustc --version | grep '^rustc 1\.100\.1 '
+          export MACOSX_DEPLOYMENT_TARGET=13.0
+          OPENTUI_LIB_DIR="$(python3 -B scripts/fetch-opentui.py aarch64-apple-darwin)"
+          export OPENTUI_LIB_DIR
+          cargo test --locked --workspace --target aarch64-apple-darwin
 
   release:
-    needs: verify
+    needs: [verify, ui-check]
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
@@ -54,22 +69,19 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    container:
-      image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_HOME: ${{ github.workspace }}/target/cargo-home
     steps:
-      - name: Install dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git python3 ca-certificates curl
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
+      - name: Verify the release environment
+        run: |
+          test "$(uname -m)" = arm64
+          rustc --version | grep '^rustc 1\.100\.1 '
+          python3 -c 'import sys; assert sys.version_info >= (3, 11)'
       - name: Configure release commit identity
         run: |
           git config user.name 'Release automation'

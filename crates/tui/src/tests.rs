@@ -1,0 +1,311 @@
+use std::{
+    cell::RefCell,
+    fs,
+    rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use opentui::{
+    AppOptions,
+    prelude::{Attributes, Color, Theme},
+    testing::TestApp,
+};
+use plist_editor_core::{Action, Lang, editor::FieldId, job::Config, store::Store};
+
+use crate::{
+    model::{Effect, Model, Pane},
+    view,
+};
+
+fn test_app(
+    records: Vec<plist_editor_core::store::Record>,
+) -> (TestApp, Rc<RefCell<Model>>, Rc<RefCell<Vec<Effect>>>) {
+    let app = TestApp::with_options(100, 30, AppOptions::default().with_theme(Theme::terminal()));
+    let (records, warnings) = (records, Vec::new());
+    let model = Rc::new(RefCell::new(Model::new(
+        Lang::En,
+        records,
+        warnings,
+        (100, 30),
+    )));
+    let ui = Rc::new({
+        let model = model.borrow();
+        view::mount(app.app(), &model)
+    });
+    let effects = Rc::new(RefCell::new(Vec::new()));
+    let callback_app = app.app().clone();
+    let callback_model = Rc::clone(&model);
+    let callback_ui = Rc::clone(&ui);
+    let callback_effects = Rc::clone(&effects);
+    app.app().on_key_capture(move |_cx, key| {
+        let effect = callback_model.borrow_mut().handle_key(key);
+        view::refresh(&callback_app, &callback_model.borrow(), &callback_ui);
+        if let Some(effect) = effect {
+            callback_effects.borrow_mut().push(effect);
+        }
+    });
+    (app, model, effects)
+}
+
+fn fixture_records() -> Vec<plist_editor_core::store::Record> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after the epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "plist-editor-tui-test-{}-{stamp}",
+        std::process::id()
+    ));
+    let xdg = root.join("config");
+    fs::create_dir_all(&root).expect("create test home");
+    let store = Store::new(&root, Some(&xdg));
+    for label in ["com.example.alpha", "com.example.beta"] {
+        let mut config = Config::default();
+        config.job.label = label.to_owned();
+        config.job.program_arguments = vec!["/usr/bin/true".to_owned()];
+        store.create(&config).expect("write fixture YAML");
+    }
+    let (records, warnings) = store.list();
+    assert!(warnings.is_empty(), "fixture YAML should be valid");
+    fs::remove_dir_all(root).expect("remove test home");
+    records
+}
+
+fn fixture_with_tab_argument() -> Vec<plist_editor_core::store::Record> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is after the epoch")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "plist-editor-tui-literal-test-{}-{stamp}",
+        std::process::id()
+    ));
+    let xdg = root.join("config");
+    fs::create_dir_all(&root).expect("create test home");
+    let store = Store::new(&root, Some(&xdg));
+    let mut config = Config::default();
+    config.job.label = "com.example.literal".to_owned();
+    config.job.program_arguments = vec!["/usr/bin/true".to_owned(), "tab\tvalue".to_owned()];
+    store.create(&config).expect("write fixture YAML");
+    let (records, warnings) = store.list();
+    assert!(warnings.is_empty(), "fixture YAML should be valid");
+    fs::remove_dir_all(root).expect("remove test home");
+    records
+}
+
+#[test]
+fn terminal_palette_keeps_accents_and_contrasting_focus() {
+    let mut records = fixture_records();
+    records[1].config.enabled = true;
+    let (app, _, _) = test_app(records);
+    let initial = app.render();
+    let marker = initial
+        .cells
+        .iter()
+        .find(|cell| cell.symbol == "›")
+        .unwrap();
+    assert_eq!(marker.fg, Color::CYAN);
+    assert!(!marker.attributes.contains(Attributes::INVERSE));
+    assert!(
+        initial
+            .cells
+            .iter()
+            .any(|cell| { cell.symbol == "●" && cell.fg == Color::GREEN })
+    );
+    app.press("tab");
+    app.press("i");
+    let frame = app.render();
+    let caret = frame.cells.iter().find(|cell| cell.symbol == "▏").unwrap();
+    assert_eq!(caret.fg, Color::DEFAULT_FOREGROUND);
+    assert!(!caret.attributes.contains(Attributes::INVERSE));
+    let y = (0..frame.height)
+        .find(|&y| frame.row(y).contains("› Label: "))
+        .unwrap();
+    assert!(!(0..frame.width).any(|x| {
+        frame
+            .cell(x, y)
+            .unwrap()
+            .attributes
+            .contains(Attributes::INVERSE)
+    }));
+}
+
+#[test]
+fn returning_from_field_search_keeps_a_match_below_wrapped_arguments_in_view() {
+    let mut records = fixture_records();
+    records[0]
+        .config
+        .job
+        .program_arguments
+        .extend(["x".repeat(160), "needle".to_owned()]);
+    let (app, model, _) = test_app(records);
+    app.resize(84, 13);
+    model.borrow_mut().resize(84, 13);
+    app.press("tab");
+    app.press("/");
+    app.type_text("needle");
+    assert!(app.text().contains("› •  needle"));
+    app.press("enter");
+    assert!(app.text().contains("›   • needle"));
+    app.press("down");
+    assert!(app.text().contains("›   + Add argument"));
+}
+
+#[test]
+fn command_palette_filters_safe_app_commands() {
+    let (app, model, _) = test_app(Vec::new());
+    app.press("ctrl+p");
+    app.type_text("apply");
+    assert!(app.text().contains("Apply selected job"));
+    let palette_lines = model
+        .borrow()
+        .panel_lines()
+        .unwrap()
+        .join(" ")
+        .to_lowercase();
+    assert!(!palette_lines.contains("shell"));
+    assert!(!palette_lines.contains("ai"));
+    assert_eq!(model.borrow().mode_label(), "COMMAND");
+    app.press("esc");
+    assert_eq!(model.borrow().mode_label(), "NORMAL");
+}
+
+#[test]
+fn vim_insert_keeps_invalid_text_for_repair() {
+    let (app, model, _) = test_app(Vec::new());
+    app.press("n");
+    app.type_text("invalid label");
+    app.press("enter");
+    let model = model.borrow();
+    let row = model
+        .field_rows()
+        .into_iter()
+        .find(|row| row.id == FieldId::Label)
+        .expect("label row is present");
+    assert!(row.invalid);
+    assert_eq!(model.draft.begin(&FieldId::Label), "invalid label");
+    assert!(model.problem.is_some());
+}
+
+#[test]
+fn list_selection_and_delete_do_not_replace_a_new_draft() {
+    let (app, model, effects) = test_app(fixture_records());
+    assert_eq!(model.borrow().records.len(), 2);
+    app.press("n");
+    app.press("esc");
+    app.press("tab");
+    assert_eq!(model.borrow().pane, Pane::Jobs);
+    app.press("down");
+    assert_eq!(model.borrow().selected_job, Some(1));
+    app.press("delete");
+    app.press("y");
+
+    assert!(model.borrow().draft_active);
+    assert!(model.borrow().draft.origin.is_none());
+    assert_eq!(model.borrow().selected_job, Some(1));
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(Effect::RunAction(Action::Delete(_)))
+    ));
+}
+
+#[test]
+fn selected_job_enable_key_emits_an_action_without_running_system_operations() {
+    let (app, _, effects) = test_app(fixture_records());
+    app.press("e");
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(Effect::RunAction(Action::SetEnabled(_, true)))
+    ));
+}
+
+#[test]
+fn argument_header_opens_add_row_and_enter_accepts_an_empty_item() {
+    let (app, model, _) = test_app(fixture_records());
+    {
+        let mut model = model.borrow_mut();
+        model.pane = Pane::Fields;
+        model.selected_field = Some(FieldId::ProgramArguments);
+    }
+    app.press("enter");
+    assert_eq!(model.borrow().selected_field, Some(FieldId::AddArgument));
+    app.press("enter");
+    assert_eq!(model.borrow().draft.begin(&FieldId::Argument(1)), "");
+}
+
+#[test]
+fn tab_from_an_empty_add_row_does_not_create_an_argument() {
+    let (app, model, _) = test_app(fixture_records());
+    {
+        let mut model = model.borrow_mut();
+        model.pane = Pane::Fields;
+        model.selected_field = Some(FieldId::ProgramArguments);
+    }
+    app.press("enter");
+    app.press("tab");
+    assert_eq!(
+        model.borrow().draft.begin(&FieldId::Argument(0)),
+        "/usr/bin/true"
+    );
+    assert_eq!(
+        model.borrow().selected_field,
+        Some(FieldId::WorkingDirectory)
+    );
+}
+
+#[test]
+fn changing_identity_requires_confirmation_before_emitting_move() {
+    let (app, model, effects) = test_app(fixture_records());
+    {
+        let mut model = model.borrow_mut();
+        model
+            .draft
+            .commit(&FieldId::Label, "com.example.renamed", true)
+            .expect("valid replacement identity");
+        model.pane = Pane::Fields;
+    }
+    app.press("ctrl+s");
+    assert!(app.text().contains("CONFIRM"));
+    assert!(effects.borrow().is_empty());
+    app.press("y");
+    assert!(matches!(
+        effects.borrow().last(),
+        Some(Effect::RunAction(Action::Move(_, _)))
+    ));
+}
+
+#[test]
+fn malformed_escaped_literal_stays_editable_until_repaired() {
+    let (app, model, effects) = test_app(fixture_with_tab_argument());
+    {
+        let mut model = model.borrow_mut();
+        model.pane = Pane::Fields;
+        model.selected_field = Some(FieldId::Argument(1));
+    }
+    app.press("enter");
+    app.press("backspace");
+    app.press("enter");
+    assert!(
+        model
+            .borrow()
+            .field_rows()
+            .iter()
+            .any(|row| row.id == FieldId::Argument(1) && row.invalid)
+    );
+    assert!(effects.borrow().is_empty());
+
+    app.press("i");
+    app.type_text("\"");
+    app.press("enter");
+    assert!(
+        !model
+            .borrow()
+            .field_rows()
+            .iter()
+            .any(|row| row.id == FieldId::Argument(1) && row.invalid)
+    );
+    assert_eq!(
+        model.borrow().draft.begin(&FieldId::Argument(1)),
+        "tab\tvalue"
+    );
+}

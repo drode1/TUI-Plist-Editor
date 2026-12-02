@@ -2,7 +2,7 @@
 
 ## Политика версий
 
-Версию назначает [Forgejo Actions](../.forgejo/workflows/ci.yml). Workflow проверяет `main` и PR: согласованность версий, Go-тесты, тесты выпуска и сборку для `darwin/arm64` и `darwin/amd64`. На `main` после успешной проверки CI публикует ещё не выпущенную версию из [`VERSION`](../VERSION). Если эта версия уже принадлежит предыдущему коммиту, CI поднимает PATCH, сохраняет `VERSION` и [`.version-bump.json`](../.version-bump.json) коммитом с `[skip ci]` и выпускает его.
+Версию назначает [Forgejo Actions](../.forgejo/workflows/ci.yml). Workflow проверяет `main` и PR: Rust-тесты ядра, проверки скриптов выпуска и UI-компоненты на macOS для Apple Silicon (`aarch64-apple-darwin`). На `main` после успешной проверки CI публикует ещё не выпущенную версию из [`VERSION`](../VERSION). Если эта версия уже принадлежит предыдущему коммиту, CI поднимает PATCH, сохраняет `VERSION` и [`.version-bump.json`](../.version-bump.json) коммитом с `[skip ci]` и выпускает его.
 
 | Бамп | Когда |
 |---|---|
@@ -12,18 +12,21 @@
 
 Для MINOR и MAJOR укажите новую версию в обоих файлах до отправки в `main`. Для пользовательских изменений добавьте запись в [`CHANGELOG.md`](../CHANGELOG.md). Теги создаёт CI. Не переносите уже выпущенный тег.
 
-## Публикация
+## Проверки и сборка
 
-В репозитории Forgejo должны быть включены Actions. Runner должен поддерживать `ubuntu-latest` и контейнеры. Проверка и публикация используют одинаковый образ Node и закреплённую версию Go. Forgejo управляет встроенным токеном для текущего репозитория. Ключ GitHub Actions `permissions` не ограничивает его права. В `pull_request` из форка токен доступен только для чтения. Для PR из веток того же репозитория токен может иметь доступ на запись, поэтому право записи веток следует давать только доверенным участникам. `persist-credentials: false` в checkout не ограничивает права токена. Подробнее в [документации Forgejo](https://forgejo.org/docs/latest/user/actions/github-actions/).
+Linux job запускает Rust-тесты ядра и тесты скриптов выпуска. TUI и выпуск проверяются на Apple Silicon с macOS SDK и Rust 1.100.1. CI собирает `aarch64-apple-darwin`. Команда `python3 -B scripts/fetch-opentui.py aarch64-apple-darwin` проверяет нативную библиотеку и возвращает абсолютный путь для `OPENTUI_LIB_DIR`. Для Forgejo нужен Apple Silicon runner с меткой `macos-15`.
+
+На macOS runner Forgejo заранее нужны Rust 1.100.1, Python 3.11 или новее и Node для `actions/checkout`. Используйте изолированный runner без пользовательских учётных данных. Не запускайте недоверенный PR на личном Mac или на runner с ключами публикации.
 
 Выпуск `vX.Y.Z` содержит:
 
 - `tui-plist-editor-vX.Y.Z-darwin-arm64.tar.gz`
-- `tui-plist-editor-vX.Y.Z-darwin-amd64.tar.gz`
 - `SHA256SUMS`
 - `tui-plist-editor.rb`
 
-Оба архива содержат бинарник и `LICENSE`. CI загружает файлы в черновик, сверяет ID и размеры вложений по API и публикует релиз. После публикации CI отправляет тег `brew-vX.Y.Z` с архивами и ссылкой на исходный коммит. Тег `vX.Y.Z` указывает на исходный код, `brew-vX.Y.Z` - на пакет для Homebrew на исходном сервере.
+Архив содержит только `tui-plist-editor`, `LICENSE` и `THIRD_PARTY_NOTICES.md` с лицензиями зависимостей, включая нативную библиотеку OpenTUI. Минимальная версия macOS - 13.
+
+CI загружает файлы в черновик, сверяет ID и размеры вложений по API и публикует релиз. После публикации CI отправляет тег `brew-vX.Y.Z` с архивами и ссылкой на исходный коммит. Тег `vX.Y.Z` указывает на исходный код, `brew-vX.Y.Z` - на пакет для Homebrew на исходном сервере.
 
 При сбое публикации создайте новый ручной запуск workflow `CI` на текущем `main` через Actions. Не используйте повтор старого запуска: после PATCH он сохраняет прежний `GITHUB_SHA` и будет пропущен. Проверьте журнал публикации и существующий черновик, если CI сообщает о расхождении. Не удаляйте тег исходного кода для повторного запуска.
 
@@ -31,17 +34,24 @@
 
 ## GitHub
 
-[GitHub Actions](../.github/workflows/ci.yml) проверяет PR и `main`. При создании тега с префиксом `v` GitHub проверяет его формат и коммит. Стабильный тег должен совпадать с `VERSION`. После проверки CI публикует два архива с `LICENSE` и `SHA256SUMS` в GitHub Releases. Повторный запуск не заменяет опубликованные файлы.
+[GitHub Actions](../.github/workflows/ci.yml) проверяет PR и `main`. При создании тега с префиксом `v` GitHub проверяет его формат и коммит. Стабильный тег должен совпадать с `VERSION`. После проверки CI собирает архив для Apple Silicon на macOS и публикует его вместе с `SHA256SUMS` в GitHub Releases. Архив включает `LICENSE` и `THIRD_PARTY_NOTICES.md`. Повторный запуск не заменяет опубликованные файлы.
 
 GitHub не назначает версии и не создаёт релизные теги. Для тега используется событие `create`, поскольку коммит patch-бампа содержит `[skip ci]`. Если выпуск не запустился, запустите `CI` вручную с выбором тега.
 
 ## Homebrew
 
-Публичная формула находится в [drode1/taps](https://github.com/drode1/homebrew-taps). Для установки не нужны учётные данные исходного сервера. Команды установки есть в [README](../README_RU.md).
+Установка через [репозиторий tap](https://git.eremezov.ru/e.remezov/homebrew-taps):
+
+```sh
+brew tap eremezov/taps ssh://git@git.eremezov.ru/e.remezov/homebrew-taps.git
+brew install eremezov/taps/tui-plist-editor
+```
+
+Workflow `Autobump tui-plist-editor` запускается в tap по расписанию или вручную. Он проверяет тег `brew-vX.Y.Z`, исходный коммит и SHA-256 каждого архива. Для обновления формулы tap использует существующий SSH-доступ для чтения и свой встроенный токен Actions для записи. Редактор ничего не записывает в tap.
 
 Для отдельной формулы исходного сервера CI по умолчанию выводит SSH URL из имени репозитория. Для нестандартного SSH-порта задайте переменную `BREW_GIT_URL` в Actions.
 
-Проверка локальной упаковки без публикации:
+Локальную упаковку можно проверить только на macOS:
 
 ```sh
 python3 -B scripts/release.py build "v$(cat VERSION)" /tmp/tui-plist-editor-release

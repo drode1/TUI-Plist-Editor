@@ -2,23 +2,29 @@
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
 import tarfile
-import tempfile
 from urllib.parse import urlsplit
 
 
 NAME = "tui-plist-editor"
-ARCHES = ("arm64", "amd64")
+RUST_TARGET = "aarch64-apple-darwin"
 CHECKSUMS = "SHA256SUMS"
 SOURCE = "SOURCE"
 FORMULA = f"{NAME}.rb"
+RELEASE_NOTES = (
+    "Собрал tui-plist-editor для macOS arm64. "
+    "Включил в архив LICENSE и THIRD_PARTY_NOTICES.md. Приложил SHA-256."
+)
 ROOT = Path(__file__).resolve().parents[1]
+NATIVE_NOTICE_FILENAMES = ("FFMPEG-SOURCE.md", "AUTHORS-LIBWEBP", "PATENTS-LIBWEBP")
 
 
 def is_stable_tag(tag):
@@ -40,34 +46,97 @@ def require_repo_url(url):
     return url
 
 
-def archive_name(tag, arch):
-    return f"{NAME}-{tag}-darwin-{arch}.tar.gz"
+def archive_name(tag):
+    return f"{NAME}-{tag}-darwin-arm64.tar.gz"
 
 
-def write_archive(binary, output):
-    # Не переносим время, имена пользователей и расширенные атрибуты с машины сборки.
-    files = ((binary, NAME, 0o755), (ROOT / "LICENSE", "LICENSE", 0o644))
-    with output.open("wb") as dst:
-        with gzip.GzipFile(filename="", fileobj=dst, mode="wb", mtime=0) as compressed:
-            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-                for path, name, mode in files:
-                    entry = tarfile.TarInfo(name)
-                    entry.mode = mode
-                    with path.open("rb") as src:
-                        entry.size = os.fstat(src.fileno()).st_size
-                        tar.addfile(entry, src)
+def write_archive(binary, notices, output):
+    with (output.open("wb") as dst,
+          gzip.GzipFile(filename="", fileobj=dst, mode="wb", mtime=0) as compressed,
+          tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as tar):
+        for path, name, mode in ((binary, NAME, 0o755), (ROOT / "LICENSE", "LICENSE", 0o644)):
+            entry = tarfile.TarInfo(name)
+            entry.mode = mode
+            with path.open("rb") as src:
+                entry.size = os.fstat(src.fileno()).st_size
+                tar.addfile(entry, src)
+
+        payload = notices.encode("utf-8")
+        entry = tarfile.TarInfo("THIRD_PARTY_NOTICES.md")
+        entry.size = len(payload)
+        tar.addfile(entry, io.BytesIO(payload))
 
 
-def checksums(output, tag):
-    result = {}
-    for arch in ARCHES:
-        with (output / archive_name(tag, arch)).open("rb") as asset:
-            result[arch] = hashlib.file_digest(asset, "sha256").hexdigest()
-    return result
+def _notice_files(directory):
+    patterns = ("LICENSE*", "LICENCE*", "COPYING*", "NOTICE*")
+    found = {path for pattern in patterns for path in directory.glob(pattern) if path.is_file()}
+    licenses = directory / "licenses"
+    if licenses.is_dir():
+        found.update(path for path in licenses.rglob("*") if path.is_file())
+    return sorted(found)
 
 
-def checksum_list(tag, digests):
-    return "".join(f"{digests[arch]}  {archive_name(tag, arch)}\n" for arch in ARCHES)
+def third_party_notices(native_dir):
+    env = os.environ | {"CARGO_HOME": str(ROOT / "target" / "cargo-home")}
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--filter-platform", RUST_TARGET,
+         "--format-version", "1", "--locked"],
+        cwd=ROOT, env=env, check=True, capture_output=True, text=True,
+    ).stdout
+    cargo = json.loads(metadata)
+    workspace_members = set(cargo["workspace_members"])
+    packages = cargo["packages"]
+    sections = ["# Third-party notices", ""]
+    for package in sorted(packages, key=lambda item: (item["name"], item["version"])):
+        if package["id"] in workspace_members:
+            continue
+        package_root = Path(package["manifest_path"]).parent
+        candidates = _notice_files(package_root)
+        license_file = package.get("license_file")
+        if license_file:
+            declared = Path(license_file)
+            if not declared.is_absolute():
+                declared = package_root / declared
+            if declared.is_file():
+                candidates.insert(0, declared)
+        candidates = list(dict.fromkeys(candidates))
+        license_id = package.get("license") or "not specified"
+        if not candidates and license_id == "not specified":
+            raise ValueError(f"No license metadata or notice file found for {package['name']}.")
+        sections.extend((
+            f"## {package['name']} {package['version']}",
+            "",
+            f"- Source: {package.get('source') or 'local path dependency'}",
+            f"- License: {license_id}",
+            "",
+        ))
+        for path in candidates:
+            sections.extend((f"### {path.relative_to(package_root).as_posix()}", "",
+                             path.read_text(encoding="utf-8", errors="replace").rstrip(), ""))
+
+    if len(sections) == 2:
+        raise ValueError("Cargo metadata did not contain any third-party packages.")
+
+    paths = set(_notice_files(native_dir))
+    for filename in NATIVE_NOTICE_FILENAMES:
+        paths.update(path for path in native_dir.rglob(filename) if path.is_file())
+    for path in sorted(paths):
+        sections.extend((
+            f"## OpenTUI native distribution: {native_dir.name}/{path.relative_to(native_dir).as_posix()}",
+            "",
+            path.read_text(encoding="utf-8", errors="replace").rstrip(),
+            "",
+        ))
+    return "\n".join(sections).rstrip() + "\n"
+
+
+def archive_digest(output, tag):
+    with (output / archive_name(tag)).open("rb") as asset:
+        return hashlib.file_digest(asset, "sha256").hexdigest()
+
+
+def checksum_list(tag, digest):
+    return f"{digest}  {archive_name(tag)}\n"
 
 
 def brew_url(url, repo_url):
@@ -87,56 +156,70 @@ def require_sha(sha):
     return sha
 
 
-def formula(repo_url, brew_git_url, tag, revision, digests):
+def formula(repo_url, brew_git_url, tag, revision, checksum):
+    cli_version = f"{NAME} {tag}"
+    archive = archive_name(tag)
     return f'''require "digest"
 
 class TuiPlistEditor < Formula
-  desc "Create and manage launchd jobs in a terminal UI"
+  desc "Create and manage launchd jobs in the terminal"
   homepage "{repo_url}"
   url "{brew_git_url}", using: :git, tag: "brew-{tag}", revision: "{revision}"
   version "{tag[1:]}"
   license "MIT"
 
-  depends_on :macos
+  depends_on macos: :ventura
+  depends_on arch: :arm64
 
   def install
-    archive, checksum = if Hardware::CPU.arm?
-      ["{archive_name(tag, 'arm64')}", "{digests['arm64']}"]
-    else
-      ["{archive_name(tag, 'amd64')}", "{digests['amd64']}"]
-    end
-    raise "SHA-256 mismatch for #{{archive}}" unless Digest::SHA256.file(archive).hexdigest == checksum
+    raise "SHA-256 mismatch for {archive}" unless Digest::SHA256.file("{archive}").hexdigest == "{checksum}"
 
-    system "tar", "-xzf", archive
+    system "tar", "-xzf", "{archive}", "{NAME}", "LICENSE", "THIRD_PARTY_NOTICES.md"
     bin.install "{NAME}"
     prefix.install "LICENSE"
+    prefix.install "THIRD_PARTY_NOTICES.md"
   end
 
   test do
-    assert_match "{tag}", shell_output("#{{bin}}/{NAME} --version")
+    assert_match "{cli_version}", shell_output("#{{bin}}/{NAME} --version")
+    assert_path_exists prefix/"THIRD_PARTY_NOTICES.md"
   end
 end
 '''
 
 
+def fetch_opentui_lib_dir(target):
+    result = subprocess.run(
+        ["python3", "-B", "scripts/fetch-opentui.py", target],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    native_dir = Path(result.stdout.strip())
+    if not native_dir.is_absolute() or not native_dir.is_dir():
+        raise ValueError(f"fetch-opentui.py не вернул абсолютный каталог для {target}.")
+    return native_dir
+
+
 def build(tag, output):
     tag = require_tag(tag)
+    if (platform.system() != "Darwin"
+            or platform.machine().lower() not in {"arm64", "aarch64"}):
+        raise ValueError("Сборка релиза Rust с OpenTUI требует macOS Apple Silicon и macOS SDK.")
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as work:
-        binary = Path(work).resolve() / NAME
-        for arch in ARCHES:
-            env = os.environ | {
-                "CGO_ENABLED": "0", "GOOS": "darwin", "GOARCH": arch,
-                "GOAMD64": "v1", "GOARM64": "v8.0",
-            }
-            subprocess.run(
-                ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-                 "-ldflags", f"-X main.version={tag}", "-o", str(binary), f"./cmd/{NAME}"],
-                cwd=ROOT, env=env, check=True,
-            )
-            write_archive(binary, output / archive_name(tag, arch))
-    digests = checksums(output, tag)
-    (output / CHECKSUMS).write_text(checksum_list(tag, digests), encoding="ascii")
+    native_dir = fetch_opentui_lib_dir(RUST_TARGET)
+    env = os.environ | {
+        "CARGO_HOME": str(ROOT / "target" / "cargo-home"),
+        "MACOSX_DEPLOYMENT_TARGET": "13.0",
+        "OPENTUI_LIB_DIR": str(native_dir),
+        "RELEASE_VERSION": tag.removeprefix("v"),
+    }
+    subprocess.run(
+        ["cargo", "build", "--locked", "--bin", NAME, "--release", "--target", RUST_TARGET],
+        cwd=ROOT, env=env, check=True,
+    )
+    binary = ROOT / "target" / RUST_TARGET / "release" / NAME
+    write_archive(binary, third_party_notices(native_dir), output / archive_name(tag))
+    digest = archive_digest(output, tag)
+    (output / CHECKSUMS).write_text(checksum_list(tag, digest), encoding="ascii")
 
 
 def git(*args, input=None, env=None):
@@ -157,7 +240,7 @@ def package_commit(output, tag, sha):
         "GIT_COMMITTER_EMAIL": "forgejo-actions@localhost",
         "GIT_COMMITTER_DATE": date,
     }
-    names = [*(archive_name(tag, arch) for arch in ARCHES), CHECKSUMS]
+    names = (archive_name(tag), CHECKSUMS)
     entries = {
         name: git("hash-object", "-w", "--no-filters", "--", str((output / name).resolve()))
         for name in names
@@ -289,27 +372,29 @@ def publish(output):
     default_brew_url = f"ssh://git@{urlsplit(repo_url).hostname}/{repository}.git"
     brew_git_url = brew_url(os.environ.get("BREW_GIT_URL") or default_brew_url, repo_url)
 
-    digests = checksums(output, tag)
-    if (output / CHECKSUMS).read_text(encoding="ascii") != checksum_list(tag, digests):
+    digest = archive_digest(output, tag)
+    manifest = (output / CHECKSUMS).read_bytes()
+    if manifest != checksum_list(tag, digest).encode("ascii"):
         raise ValueError("Список SHA-256 не соответствует архивам.")
     revision = package_commit(output, tag, sha)
     ref = f"refs/tags/brew-{tag}"
     remote_revision = remote_package(repo_url, ref)
     if remote_revision is not None and remote_revision != revision:
         raise ValueError(f"Существующий тег {ref} указывает на другой пакет.")
-    (output / FORMULA).write_text(formula(repo_url, brew_git_url, tag, revision, digests), encoding="ascii")
-    assets = [*(archive_name(tag, arch) for arch in ARCHES), CHECKSUMS, FORMULA]
-    sizes = {name: (output / name).stat().st_size for name in assets}
-    if not all(size > 0 for size in sizes.values()):
+    recipe = formula(repo_url, brew_git_url, tag, revision, digest).encode("ascii")
+    (output / FORMULA).write_bytes(recipe)
+    archive = archive_name(tag)
+    expected = {
+        archive: ((output / archive).stat().st_size, digest),
+        CHECKSUMS: (len(manifest), hashlib.sha256(manifest).hexdigest()),
+        FORMULA: (len(recipe), hashlib.sha256(recipe).hexdigest()),
+    }
+    if not all(size > 0 for size, _ in expected.values()):
         raise ValueError("У релиза не должно быть пустых вложений.")
-    expected = {}
-    for name in assets:
-        with (output / name).open("rb") as asset:
-            expected[name] = (sizes[name], hashlib.file_digest(asset, "sha256").hexdigest())
 
     releases = f"{server}/api/v1/repos/{repository}/releases"
     body = (
-        "Собрал архивы для macOS arm64 и amd64. Приложил SHA-256 и формулу Homebrew.\n\n"
+        f"{RELEASE_NOTES} Приложил формулу Homebrew.\n\n"
         f"Исходный коммит: `{sha}`\n\n"
         f"Пакет Homebrew: `{revision}`"
     )
@@ -342,9 +427,9 @@ def publish(output):
         for asset_id in found.values():
             request("DELETE", f"{assets_url}/{asset_id}", 204)
         uploaded = {}
-        for name in assets:
+        for name, details in expected.items():
             attachment = request("POST", f"{assets_url}?name={name}", 201, asset=name)
-            uploaded.update(verify_assets([attachment], {name: expected[name]}))
+            uploaded.update(verify_assets([attachment], {name: details}))
         if verify_assets(request("GET", assets_url, 200, response_type=list), expected) != uploaded:
             raise ValueError(f"Вложения черновика {tag} изменились перед публикацией.")
         require_current_main(repo_url, sha)

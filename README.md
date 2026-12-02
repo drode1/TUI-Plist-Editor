@@ -2,20 +2,21 @@
 
 **English** | [Русский](README_RU.md)
 
-Manage macOS `launchd` jobs from the terminal. The editor keeps a list of YAML files on the left and job settings on the right. Preview the generated plist before installing it. The editor only manages plists it installed.
+Edit macOS `launchd` jobs in the terminal. YAML is the source of each job. Saving and previewing never install a service. The editor only manages plists it installed.
 
 ## Install
 
-Install on Apple Silicon or Intel from the [public Homebrew tap](https://github.com/drode1/homebrew-taps). Trust only this formula:
+Requires an Apple Silicon Mac with macOS 13 or newer. Add the [Homebrew tap](https://git.eremezov.ru/e.remezov/homebrew-taps) once (SSH access required):
 
 ```sh
-brew tap drode1/taps
-brew trust --formula drode1/taps/tui-plist-editor
-brew install drode1/taps/tui-plist-editor
+brew tap eremezov/taps ssh://git@git.eremezov.ru/e.remezov/homebrew-taps.git
+brew install eremezov/taps/tui-plist-editor
 tui-plist-editor
 ```
 
 Run the editor without `sudo`. Operations on global agents and daemons ask for authentication when necessary.
+
+Press `Ctrl+P` to open the command palette. Existing YAML files do not need conversion.
 
 ## Get started
 
@@ -26,15 +27,17 @@ Run the editor without `sudo`. Operations on global agents and daemons ask for a
 
 ## Run from source
 
-On macOS with Go 1.25.8 or later, run from the repository root:
+With Rust 1.100.1 and Xcode Command Line Tools, run from the repository root:
 
 ```sh
-go run -mod=readonly ./cmd/tui-plist-editor
+export CARGO_HOME="$PWD/target/cargo-home"
+export OPENTUI_LIB_DIR="$(python3 -B scripts/fetch-opentui.py aarch64-apple-darwin)"
+cargo run --locked -p plist-editor-tui
 ```
 
 ## Releases and documentation
 
-[GitHub Releases](https://github.com/drode1/TUI-Plist-Editor/releases) provides macOS archives for both architectures and SHA-256 checksums.
+The editor uses the [OpenTUI Rust bindings](https://opentui.com/docs/bindings/rust/). [GitHub Releases](https://github.com/drode1/TUI-Plist-Editor/releases) hosts release archives and SHA-256 checksums.
 
 - [Editor keys and workflows](docs/tui.md) (Russian)
 - [YAML format and schedules](docs/configuration.md) (Russian)

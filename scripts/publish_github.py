@@ -6,7 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from release import ARCHES, CHECKSUMS, archive_name, checksum_list, checksums, require_sha, require_tag
+from release import (CHECKSUMS, RELEASE_NOTES, archive_digest, archive_name,
+                     checksum_list, require_sha, require_tag)
 
 
 def gh(*args):
@@ -52,23 +53,24 @@ def require_current_tag(repo, tag, sha):
 def publish(repo, tag, sha, output):
     require_tag(tag)
     require_sha(sha)
-    for arch in ARCHES:
-        archive = output / archive_name(tag, arch)
-        if not archive.stat().st_size:
-            raise ValueError(f"Empty release archive: {archive.name!r}.")
-    digests = checksums(output, tag)
+    archive = output / archive_name(tag)
+    if not archive.stat().st_size:
+        raise ValueError(f"Empty release archive: {archive.name!r}.")
+    digest = archive_digest(output, tag)
     manifest = (output / CHECKSUMS).read_bytes()
-    if manifest != checksum_list(tag, digests).encode("ascii"):
-        raise ValueError(f"{CHECKSUMS} does not match the release archives.")
-    expected = {archive_name(tag, arch): f"sha256:{digest}" for arch, digest in digests.items()}
-    expected[CHECKSUMS] = "sha256:" + hashlib.sha256(manifest).hexdigest()
+    if manifest != checksum_list(tag, digest).encode("ascii"):
+        raise ValueError(f"{CHECKSUMS} does not match the release archive.")
+    expected = {
+        archive.name: f"sha256:{digest}",
+        CHECKSUMS: "sha256:" + hashlib.sha256(manifest).hexdigest(),
+    }
 
     require_current_tag(repo, tag, sha)
     release = find_release(repo, tag)
     if release is None:
         gh("release", "create", tag, "--repo", repo, "--draft", "--verify-tag",
            "--target", sha, "--title", f"Выпустил {tag}",
-           "--notes", "Собрал архивы для macOS arm64 и amd64. Приложил SHA-256.")
+           "--notes", RELEASE_NOTES)
         release = find_release(repo, tag)
         if release is None:
             raise ValueError(f"Could not find the new draft for {tag}.")

@@ -2,20 +2,21 @@
 
 [English](README.md) | **Русский**
 
-Редактор заданий `launchd` для macOS. Слева виден список YAML-файлов, справа параметры задания. Перед установкой можно посмотреть сгенерированный plist. Редактор управляет только plist, которые он установил.
+Терминальный редактор заданий `launchd` для macOS. Каждое задание хранится в YAML. Сохранение и предпросмотр не устанавливают службу. Редактор управляет только теми plist, которые установил сам.
 
 ## Установка
 
-Установите редактор на Apple Silicon или Intel из [публичного Homebrew tap](https://github.com/drode1/homebrew-taps). Доверьте только нужную формулу:
+Нужен Mac с Apple Silicon и macOS 13 или новее. Подключите [Homebrew tap](https://git.eremezov.ru/e.remezov/homebrew-taps) один раз. Для этого нужен SSH-доступ:
 
 ```sh
-brew tap drode1/taps
-brew trust --formula drode1/taps/tui-plist-editor
-brew install drode1/taps/tui-plist-editor
+brew tap eremezov/taps ssh://git@git.eremezov.ru/e.remezov/homebrew-taps.git
+brew install eremezov/taps/tui-plist-editor
 tui-plist-editor
 ```
 
 Запускайте редактор без `sudo`. Операции с глобальными агентами и демонами запрашивают аутентификацию, когда она нужна.
+
+`Ctrl+P` открывает палитру команд. Конвертировать существующие YAML не нужно.
 
 ## Первое задание
 
@@ -26,15 +27,17 @@ tui-plist-editor
 
 ## Запуск из исходников
 
-На macOS с Go 1.25.8 или новее выполните из корня репозитория:
+Установите Rust 1.100.1 и Xcode Command Line Tools. Из корня репозитория:
 
 ```sh
-go run -mod=readonly ./cmd/tui-plist-editor
+export CARGO_HOME="$PWD/target/cargo-home"
+export OPENTUI_LIB_DIR="$(python3 -B scripts/fetch-opentui.py aarch64-apple-darwin)"
+cargo run --locked -p plist-editor-tui
 ```
 
 ## Релизы и документация
 
-На [GitHub Releases](https://github.com/drode1/TUI-Plist-Editor/releases) доступны архивы macOS для обеих архитектур и контрольные суммы SHA-256.
+Редактор использует [Rust bindings OpenTUI](https://opentui.com/docs/bindings/rust/). На [GitHub Releases](https://github.com/drode1/TUI-Plist-Editor/releases) доступны архивы и контрольные суммы SHA-256.
 
 - [Клавиши и сценарии редактора](docs/tui.md)
 - [Формат YAML и расписание](docs/configuration.md)

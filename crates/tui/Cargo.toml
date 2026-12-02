@@ -1,0 +1,16 @@
+[package]
+name = "plist-editor-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tui-plist-editor"
+path = "src/main.rs"
+
+[dependencies]
+plist-editor-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+opentui.workspace = true

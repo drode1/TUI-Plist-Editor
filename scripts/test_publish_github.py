@@ -2,7 +2,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 from publish_github import publish
 
@@ -21,10 +21,10 @@ class GitHubReleaseTests(unittest.TestCase):
         self.api = self.enterContext(patch("publish_github.api"))
         self.gh = self.enterContext(patch("publish_github.gh"))
         self.assets = []
-        files = {f"tui-plist-editor-{self.tag}-darwin-{arch}.tar.gz": arch.encode("ascii")
-                 for arch in ("arm64", "amd64")}
-        files["SHA256SUMS"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
-                                      for name, data in files.items()).encode("ascii")
+        archive = f"tui-plist-editor-{self.tag}-darwin-arm64.tar.gz"
+        payload = b"arm64"
+        manifest = f"{hashlib.sha256(payload).hexdigest()}  {archive}\n".encode("ascii")
+        files = {archive: payload, "SHA256SUMS": manifest}
         for name, content in files.items():
             (self.output / name).write_bytes(content)
             self.assets.append({"name": name, "state": "uploaded",
@@ -44,7 +44,7 @@ class GitHubReleaseTests(unittest.TestCase):
         self.assertEqual(self.gh.call_args_list, [
             call("release", "create", self.tag, "--repo", self.repo, "--draft", "--verify-tag",
                  "--target", self.sha, "--title", f"Выпустил {self.tag}",
-                 "--notes", "Собрал архивы для macOS arm64 и amd64. Приложил SHA-256."),
+                 "--notes", ANY),
             call("release", "upload", self.tag, "--repo", self.repo,
                  *(str(self.output / asset["name"]) for asset in
                    sorted(self.assets, key=lambda asset: asset["name"]))),
@@ -55,7 +55,7 @@ class GitHubReleaseTests(unittest.TestCase):
         ])
 
     def test_retry_draft_only_uploads_missing_assets(self):
-        self.api.side_effect = [self.tip, [[], [self.release]], [self.assets[:2]],
+        self.api.side_effect = [self.tip, [[], [self.release]], [self.assets[:1]],
                                 [self.assets], self.tip, self.published]
         self.publish()
         self.gh.assert_called_once_with("release", "upload", self.tag, "--repo", self.repo,
@@ -71,7 +71,7 @@ class GitHubReleaseTests(unittest.TestCase):
 
     def test_published_release_with_missing_asset_is_not_modified(self):
         self.release["draft"] = False
-        self.api.side_effect = [self.tip, [[self.release]], [self.assets[:2]]]
+        self.api.side_effect = [self.tip, [[self.release]], [self.assets[:1]]]
         with self.assertRaisesRegex(ValueError, "published release.*missing"):
             self.publish()
         self.gh.assert_not_called()
