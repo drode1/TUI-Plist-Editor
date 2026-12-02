@@ -10,7 +10,6 @@ from release import SOURCE, is_stable_tag, require_sha
 
 
 MAIN = "refs/heads/main"
-BREW_REFS = "refs/tags/brew-"
 VERSION = Path("VERSION")
 MANIFEST = Path(".version-bump.json")
 
@@ -54,19 +53,19 @@ def prepare():
 
     refs = {
         ref: oid for oid, ref in
-        (line.split("\t", 1) for line in git("ls-remote", "--refs", "origin", MAIN, f"{BREW_REFS}v*").splitlines())
+        (line.split("\t", 1) for line in git("ls-remote", "--refs", "origin", MAIN, "refs/tags/v*").splitlines())
     }
     if refs.get(MAIN) != head:
         return
 
     version = check()
     tag = f"v{version}"
-    brew_tags = (ref.removeprefix(BREW_REFS) for ref in refs if ref.startswith(BREW_REFS))
-    latest = max((version_tuple(t) for t in brew_tags if is_stable_tag(t)), default=None)
+    tags = (ref.removeprefix("refs/tags/") for ref in refs)
+    latest = max((version_tuple(t) for t in tags if is_stable_tag(t)), default=None)
     if latest is not None and version_tuple(tag) < latest:
         raise ValueError("VERSION ниже последнего стабильного тега. Понижение версии запрещено.")
 
-    package = refs.get(f"{BREW_REFS}{tag}")
+    package = refs.get(f"refs/tags/{tag}")
     if package is None or package_source(package) == head:
         return tag
 

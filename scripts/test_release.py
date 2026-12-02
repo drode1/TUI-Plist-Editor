@@ -187,7 +187,7 @@ class ReleaseTest(unittest.TestCase):
     def test_formula_declares_pinned_ssh_package_and_verified_cli_archive(self):
         digest = "b" * 64
         ruby = formula(self.repo_url, self.ssh_url, self.tag, self.revision, digest)
-        self.assertIn(f'url "{self.ssh_url}", using: :git, tag: "brew-{self.tag}", revision: "{self.revision}"', ruby)
+        self.assertIn(f'url "{self.ssh_url}", using: :git, tag: "{self.tag}", revision: "{self.revision}"', ruby)
         self.assertIn('version "1.2.3"', ruby)
         self.assertIn('license "MIT"', ruby)
         self.assertIn('depends_on macos: :ventura', ruby)
@@ -271,9 +271,8 @@ class ReleaseTest(unittest.TestCase):
         publish_interrupted = False
         cleanup_interrupted = False
         staged = None
-        release_tag = f"brew-{self.tag}"
-        ref = f"refs/tags/{release_tag}"
-        stage_ref = f"refs/heads/release-staging/{release_tag}"
+        ref = f"refs/tags/{self.tag}"
+        stage_ref = f"refs/heads/release-staging/{self.tag}"
 
         def local_git(*args):
             self.assertEqual(args, ("rev-parse", "--verify", "HEAD"))
@@ -296,8 +295,8 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(staged, self.revision)
                 self.assertTrue(payload["draft"])
                 self.assertEqual(payload["target_commitish"], self.revision)
-                self.assertEqual(payload["tag_name"], release_tag)
-                self.assertEqual(payload["name"], release_tag)
+                self.assertEqual(payload["tag_name"], self.tag)
+                self.assertEqual(payload["name"], self.tag)
                 self.assertIn(sha, payload["body"])
                 self.assertIn(self.revision, payload["body"])
                 record = {"id": 1, **payload}

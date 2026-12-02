@@ -9,7 +9,7 @@ from publish_github import publish
 
 class GitHubReleaseTests(unittest.TestCase):
     repo = "example/project"
-    tag = "brew-v1.2.3"
+    tag = "v1.2.3"
     sha = "a" * 40
     tag_endpoint = f"repos/{repo}/git/ref/tags/{tag}"
     releases_endpoint = f"repos/{repo}/releases?per_page=100"
@@ -102,9 +102,9 @@ class GitHubReleaseTests(unittest.TestCase):
                          [call(self.tag_endpoint), call(f"repos/{self.repo}/git/tags/{tag_sha}")])
         self.gh.assert_not_called()
 
-    def test_plain_version_tag_does_not_publish(self):
-        with self.assertRaisesRegex(ValueError, "brew-v"):
-            publish(self.repo, "v1.2.3", self.sha, self.output)
+    def test_brew_prefixed_tag_does_not_publish(self):
+        with self.assertRaises(ValueError):
+            publish(self.repo, "brew-v1.2.3", self.sha, self.output)
         self.api.assert_not_called()
         self.gh.assert_not_called()
 

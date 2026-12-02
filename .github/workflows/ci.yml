@@ -29,7 +29,7 @@ jobs:
     if: >-
       github.server_url == 'https://github.com' &&
       (github.event_name != 'create' ||
-       (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'brew-v')))
+       (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -55,8 +55,8 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           number='(0|[1-9][0-9]*)'
-          [[ $GITHUB_REF_NAME =~ ^brew-v$number\.$number\.$number$ ]]
-          [[ $GITHUB_REF_NAME == "brew-v$(< VERSION)" ]]
+          [[ $GITHUB_REF_NAME =~ ^v$number\.$number\.$number$ ]]
+          [[ $GITHUB_REF_NAME == "v$(< VERSION)" ]]
           parents=$(git cat-file -p HEAD | awk '/^$/{exit} $1 == "parent" {print $2}')
           [[ $parents =~ ^[0-9a-f]{40}$ && $parents == "$(< SOURCE)" ]]
           echo 'stable_tag=true' >> "$GITHUB_OUTPUT"

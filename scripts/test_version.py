@@ -10,8 +10,8 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().with_name("version.py")
 MAIN = "refs/heads/main"
-INITIAL_TAG = "refs/tags/brew-v0.1.0"
-NEXT_TAG = "refs/tags/brew-v0.1.1"
+INITIAL_TAG = "refs/tags/v0.1.0"
+NEXT_TAG = "refs/tags/v0.1.1"
 
 
 class VersionTest(unittest.TestCase):
@@ -82,7 +82,7 @@ class VersionTest(unittest.TestCase):
                 self.assertEqual(self.cli("check").returncode, 1)
 
     def test_free_version_ignores_legacy_and_unstable_tags_without_mutation(self):
-        for tag in ("v0.1.0", "v2.0.0", "brew-v3.0.0-rc.1"):
+        for tag in ("v0.0.9", "brew-v0.1.0", "brew-v2.0.0", "v3.0.0-rc.1"):
             self.git("tag", tag, cwd=self.remote)
         refs = self.remote_refs()
         self.assert_tag(self.cli("prepare"), "v0.1.0")
@@ -99,7 +99,7 @@ class VersionTest(unittest.TestCase):
         self.assert_tag(self.cli("prepare", event="workflow_dispatch", cwd=shallow), "v0.1.0")
         self.assertEqual(self.git("tag", "--list", cwd=shallow), "")
         # A stale local tag must neither override the remote package nor be rewritten.
-        self.git("tag", "brew-v0.1.0", self.initial, cwd=shallow)
+        self.git("tag", "v0.1.0", self.initial, cwd=shallow)
         self.assert_tag(self.cli("prepare", event="workflow_dispatch", cwd=shallow), "v0.1.0")
         self.assertEqual(self.git("rev-parse", INITIAL_TAG, cwd=shallow), self.initial)
         self.assertEqual(self.remote_refs(), refs)
@@ -118,7 +118,7 @@ class VersionTest(unittest.TestCase):
         self.assert_tag(self.cli("prepare"), "v0.1.1")
         final_main = self.remote_target(MAIN)
         self.assertEqual(self.remote_target(INITIAL_TAG), old_package)
-        self.assertEqual(self.git("tag", "--list", cwd=self.remote), "brew-v0.1.0")
+        self.assertEqual(self.git("tag", "--list", cwd=self.remote), "v0.1.0")
         self.assertEqual(self.git("tag", "--list"), "unpublished")
         self.assertEqual(self.git("rev-parse", "HEAD"), final_main)
         self.assertEqual(self.git("rev-parse", "HEAD^"), new_main)
@@ -156,14 +156,14 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), current)
 
     def test_missing_package_source_blocks_release(self):
-        self.git("tag", "brew-v0.1.0", self.initial, cwd=self.remote)
+        self.git("tag", "v0.1.0", self.initial, cwd=self.remote)
         refs = self.remote_refs()
         self.assertEqual(self.cli("prepare").returncode, 1)
         self.assertEqual(self.remote_refs(), refs)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.initial)
 
     def test_does_not_publish_lower_stable_version(self):
-        self.publish_package("refs/tags/brew-v0.10.0", self.initial)
+        self.publish_package("refs/tags/v0.10.0", self.initial)
         refs = self.remote_refs()
         self.assertEqual(self.cli("prepare").returncode, 1)
         self.assertEqual(self.remote_refs(), refs)
@@ -181,4 +181,4 @@ class VersionTest(unittest.TestCase):
         self.assertEqual(self.cli("prepare").returncode, 1)
         self.assertEqual(self.remote_target(MAIN), self.initial)
         self.assertEqual(self.remote_target(INITIAL_TAG), package)
-        self.assertEqual(self.git("tag", "--list", cwd=self.remote), "brew-v0.1.0")
+        self.assertEqual(self.git("tag", "--list", cwd=self.remote), "v0.1.0")
