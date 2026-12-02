@@ -51,14 +51,16 @@ def require_current_tag(repo, tag, sha):
 
 
 def publish(repo, tag, sha, output):
-    require_tag(tag)
+    if not tag.startswith("brew-"):
+        raise ValueError("Expected a brew-vX.Y.Z release tag.")
+    version = require_tag(tag.removeprefix("brew-"))
     require_sha(sha)
-    archive = output / archive_name(tag)
+    archive = output / archive_name(version)
     if not archive.stat().st_size:
         raise ValueError(f"Empty release archive: {archive.name!r}.")
-    digest = archive_digest(output, tag)
+    digest = archive_digest(output, version)
     manifest = (output / CHECKSUMS).read_bytes()
-    if manifest != checksum_list(tag, digest).encode("ascii"):
+    if manifest != checksum_list(version, digest).encode("ascii"):
         raise ValueError(f"{CHECKSUMS} does not match the release archive.")
     expected = {
         archive.name: f"sha256:{digest}",

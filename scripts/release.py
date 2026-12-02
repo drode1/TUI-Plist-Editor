@@ -228,7 +228,7 @@ def git(*args, input=None, env=None):
     return subprocess.run(
         ["git", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE,
         input=input, encoding="utf-8", env=env, timeout=120,
-    ).stdout.strip()
+    ).stdout.removesuffix("\n")
 
 
 def package_commit(output, tag, sha):
@@ -243,17 +243,22 @@ def package_commit(output, tag, sha):
         "GIT_COMMITTER_DATE": date,
     }
     names = (archive_name(tag), CHECKSUMS)
+    # ls-tree и mktree используют одно экранирование имён. Переносим записи
+    # корня целиком, не разворачивая поддеревья и не меняя рабочий индекс.
+    source_entries = git("-c", "core.quotePath=true", "ls-tree", sha).splitlines()
+    reserved = (*names, SOURCE)
+    if any(entry.partition("\t")[2] in reserved for entry in source_entries):
+        raise ValueError("Имя файла пакета уже занято в дереве исходников.")
     entries = {
         name: git("hash-object", "-w", "--no-filters", "--", str((output / name).resolve()))
         for name in names
     }
     entries[SOURCE] = git("hash-object", "-w", "--stdin", input=f"{sha}\n")
-    tree = git("mktree", input="".join(
-        f"100644 blob {oid}\t{name}\n" for name, oid in sorted(entries.items())
-    ))
+    source_entries.extend(f"100644 blob {oid}\t{name}" for name, oid in entries.items())
+    tree = git("mktree", input="\n".join(source_entries) + "\n")
     return require_sha(git(
         "-c", "commit.gpgSign=false", "-c", "i18n.commitEncoding=UTF-8",
-        "commit-tree", tree, input=f"Собрал пакет Homebrew для {tag}\n", env=env,
+        "commit-tree", tree, "-p", sha, input=f"Собрал пакет Homebrew для {tag}\n", env=env,
     ))
 
 
@@ -320,11 +325,11 @@ def find_release(request, releases, tag):
         page += 1
 
 
-def verify_release(release, tag):
+def verify_release(release, tag, revision):
     release_id = release.get("id")
     if (type(release_id) is not int or release_id <= 0
             or release.get("tag_name") != tag or type(release.get("draft")) is not bool
-            or release.get("prerelease") is not False):
+            or release.get("prerelease") is not False or release.get("target_commitish") != revision):
         raise ValueError(f"Релиз Forgejo {tag} не соответствует пакету.")
     return release_id
 
@@ -362,10 +367,8 @@ def publish(output):
         raise ValueError("Публикация разрешена только при push или workflow_dispatch на main.")
     tag = require_tag(os.environ["RELEASE_TAG"])
     sha = require_sha(os.environ["RELEASE_SHA"])
-    if git("rev-parse", "--verify", "HEAD") != sha or git(
-        "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}",
-    ) != sha:
-        raise ValueError("HEAD и исходный тег должны указывать на RELEASE_SHA.")
+    if git("rev-parse", "--verify", "HEAD") != sha:
+        raise ValueError("HEAD должен указывать на RELEASE_SHA.")
     server = os.environ["GITHUB_SERVER_URL"].rstrip("/")
     repository = os.environ["GITHUB_REPOSITORY"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -379,10 +382,15 @@ def publish(output):
     if manifest != checksum_list(tag, digest).encode("ascii"):
         raise ValueError("Список SHA-256 не соответствует архивам.")
     revision = package_commit(output, tag, sha)
-    ref = f"refs/tags/brew-{tag}"
+    release_tag = f"brew-{tag}"
+    ref = f"refs/tags/{release_tag}"
+    stage_ref = f"refs/heads/release-staging/{release_tag}"
     remote_revision = remote_package(repo_url, ref)
     if remote_revision is not None and remote_revision != revision:
         raise ValueError(f"Существующий тег {ref} указывает на другой пакет.")
+    staged_revision = remote_package(repo_url, stage_ref)
+    if staged_revision not in (None, revision):
+        raise ValueError(f"Временная ветка {stage_ref} указывает на другой пакет.")
     recipe = formula(repo_url, brew_git_url, tag, revision, digest).encode("ascii")
     (output / FORMULA).write_bytes(recipe)
     archive = archive_name(tag)
@@ -397,6 +405,7 @@ def publish(output):
     releases = f"{server}/api/v1/repos/{repository}/releases"
     body = (
         f"{RELEASE_NOTES} Приложил формулу Homebrew.\n\n"
+        f"Выпуск готов, когда релиз опубликован и временная ветка `release-staging/{release_tag}` удалена.\n\n"
         f"Исходный коммит: `{sha}`\n\n"
         f"Пакет Homebrew: `{revision}`"
     )
@@ -405,27 +414,30 @@ def publish(output):
         return api_request(token, output, method, url, expected, **kwargs)
 
     require_current_main(repo_url, sha)
-    release = find_release(request, releases, tag)
-    if remote_revision is not None and (release is None or release.get("draft") is not False):
-        raise ValueError(f"Для существующего тега {ref} нет опубликованного релиза.")
+    release = find_release(request, releases, release_tag)
+    if release is None and remote_revision is not None:
+        raise ValueError(f"Для существующего тега {ref} нет черновика или релиза.")
+    if release is not None:
+        release_id = verify_release(release, release_tag, revision)
+    if (release is None or release["draft"]) and staged_revision is None:
+        require_current_main(repo_url, sha)
+        git_remote("push", "--no-follow-tags", f"--force-with-lease={stage_ref}:",
+                   "origin", f"{revision}:{stage_ref}")
     if release is None:
         release = request("POST", releases, 201, payload={
-            "tag_name": tag,
-            "target_commitish": sha,
-            "name": f"Выпустил {tag}",
+            "tag_name": release_tag,
+            "target_commitish": revision,
+            "name": release_tag,
             "body": body,
             "draft": True,
             "prerelease": False,
         })
-    release_id = verify_release(release, tag)
+        release_id = verify_release(release, release_tag, revision)
     release_url = f"{releases}/{release_id}"
     assets_url = f"{release_url}/assets"
-    if release["draft"] and release.get("body") != body:
-        raise ValueError(f"Черновик {tag} не соответствует пакету.")
     found = verify_assets(request("GET", assets_url, 200, response_type=list), expected)
-    if release["draft"]:
-        # Для незавершённой загрузки нет списка проверенных ID. Заменяем только
-        # ожидаемые вложения своего черновика, не трогая опубликованные файлы.
+    if release["draft"] and release.get("body") == body:
+        # Только у незавершённой загрузки ещё нет списка проверенных ID.
         for asset_id in found.values():
             request("DELETE", f"{assets_url}/{asset_id}", 204)
         uploaded = {}
@@ -433,24 +445,41 @@ def publish(output):
             attachment = request("POST", f"{assets_url}?name={name}", 201, asset=name)
             uploaded.update(verify_assets([attachment], {name: details}))
         if verify_assets(request("GET", assets_url, 200, response_type=list), expected) != uploaded:
-            raise ValueError(f"Вложения черновика {tag} изменились перед публикацией.")
+            raise ValueError(f"Вложения черновика {release_tag} изменились перед публикацией.")
+        # Запоминаем проверенные вложения до публикации. Если Forgejo создаст тег,
+        # но не снимет статус черновика, повторный запуск не заменит эти файлы.
+        release = request("PATCH", release_url, 200, payload={"body": published_body(body, expected, uploaded)})
+        if verify_release(release, release_tag, revision) != release_id or not release["draft"]:
+            raise ValueError(f"Forgejo не подтвердил сохранение черновика {release_tag}.")
+        found = uploaded
+    if found.keys() != expected.keys() or release.get("body") != published_body(body, expected, found):
+        kind = "Черновик" if release["draft"] else "Опубликованный релиз"
+        raise ValueError(f"{kind} {release_tag} не содержит ожидаемых вложений.")
+
+    if release["draft"]:
+        if remote_package(repo_url, stage_ref) != revision:
+            raise ValueError(f"Временная ветка {stage_ref} не указывает на подготовленный пакет.")
+        if remote_package(repo_url, ref) not in (None, revision):
+            raise ValueError(f"Существующий тег {ref} указывает на другой пакет.")
         require_current_main(repo_url, sha)
+        # Forgejo сам создаст отсутствующий тег на target_commitish.
         release = request("PATCH", release_url, 200, payload={
-            "draft": False,
-            "body": published_body(body, expected, uploaded),
+            "draft": False, "target_commitish": revision,
         })
-        if verify_release(release, tag) != release_id:
-            raise ValueError(f"Forgejo не подтвердил публикацию {tag}.")
-        found = verify_assets(request("GET", assets_url, 200, response_type=list), expected)
-        if found != uploaded:
-            raise ValueError(f"Вложения релиза {tag} изменились при публикации.")
-    if (release["draft"] or found.keys() != expected.keys()
-            or release.get("body") != published_body(body, expected, found)):
-        raise ValueError(f"Опубликованный релиз {tag} не содержит ожидаемых вложений.")
-    if remote_revision is None:
-        require_current_main(repo_url, sha)
-        git_remote("push", "--no-follow-tags", "origin", f"{revision}:{ref}")
-    print(f"Опубликовал {tag}: {repo_url}/releases/tag/{tag}")
+        if (verify_release(release, release_tag, revision) != release_id or release["draft"]
+                or release.get("body") != published_body(body, expected, found)):
+            raise ValueError(f"Forgejo не подтвердил публикацию {release_tag}.")
+        if verify_assets(request("GET", assets_url, 200, response_type=list), expected) != found:
+            raise ValueError(f"Вложения релиза {release_tag} изменились при публикации.")
+    if remote_package(repo_url, ref) != revision:
+        raise ValueError(f"Тег опубликованного релиза {release_tag} не указывает на подготовленный пакет.")
+    staged_revision = remote_package(repo_url, stage_ref)
+    if staged_revision is not None:
+        if staged_revision != revision:
+            raise ValueError(f"Временная ветка {stage_ref} указывает на другой пакет.")
+        git_remote("push", "--no-follow-tags", f"--force-with-lease={stage_ref}:{revision}",
+                   "origin", f":{stage_ref}")
+    print(f"Опубликовал {release_tag}: {repo_url}/releases/tag/{release_tag}")
 
 
 def main():

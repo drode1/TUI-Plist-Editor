@@ -6,10 +6,11 @@ from pathlib import Path
 import subprocess
 import sys
 
-from release import is_stable_tag
+from release import SOURCE, is_stable_tag, require_sha
 
 
 MAIN = "refs/heads/main"
+BREW_REFS = "refs/tags/brew-"
 VERSION = Path("VERSION")
 MANIFEST = Path(".version-bump.json")
 
@@ -35,13 +36,11 @@ def version_tuple(tag):
     return tuple(map(int, tag[1:].split(".")))
 
 
-def local_tag_target(ref):
-    # ^{} also peels annotated tags. An absent local tag is normal in a shallow checkout.
-    result = subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{}}"],
-        text=True, stdout=subprocess.PIPE,
-    )
-    return result.stdout.strip()
+def package_source(package):
+    # Fetch the advertised object, not a possibly stale local tag. Peel annotated
+    # tags and read SOURCE even when the package has no parent (older releases).
+    git("fetch", "--depth=1", "--no-tags", "--no-write-fetch-head", "origin", package)
+    return require_sha(git("cat-file", "blob", f"{package}^{{commit}}:{SOURCE}"))
 
 
 def prepare():
@@ -55,53 +54,33 @@ def prepare():
 
     refs = {
         ref: oid for oid, ref in
-        (line.split("\t", 1) for line in git("ls-remote", "origin", MAIN, "refs/tags/v*").splitlines())
+        (line.split("\t", 1) for line in git("ls-remote", "--refs", "origin", MAIN, f"{BREW_REFS}v*").splitlines())
     }
     if refs.get(MAIN) != head:
         return
 
     version = check()
     tag = f"v{version}"
-    stable_tags = [ref.removeprefix("refs/tags/") for ref in refs if ref.startswith("refs/tags/")]
-    latest = max((version_tuple(t) for t in stable_tags if is_stable_tag(t)), default=None)
+    brew_tags = (ref.removeprefix(BREW_REFS) for ref in refs if ref.startswith(BREW_REFS))
+    latest = max((version_tuple(t) for t in brew_tags if is_stable_tag(t)), default=None)
     if latest is not None and version_tuple(tag) < latest:
         raise ValueError("VERSION ниже последнего стабильного тега. Понижение версии запрещено.")
 
-    ref = f"refs/tags/{tag}"
-    target = refs.get(f"{ref}^{{}}", refs.get(ref))
-    bump = target is not None and target != head
-    if bump:
-        major, minor, patch = version_tuple(tag)
-        version = f"{major}.{minor}.{patch + 1}"
-        tag = f"v{version}"
-        ref = f"refs/tags/{tag}"
+    package = refs.get(f"{BREW_REFS}{tag}")
+    if package is None or package_source(package) == head:
+        return tag
 
-    local_target = local_tag_target(ref)
-    if local_target and (bump or local_target != head):
-        raise ValueError(f"Локальный тег {tag} уже существует и не соответствует релизному коммиту.")
-
-    if target == head:
-        if not local_target:
-            git("fetch", "--depth=1", "--no-tags", "origin", f"{ref}:{ref}")
-    else:
-        if bump:
-            VERSION.write_text(f"{version}\n", encoding="utf-8")
-            MANIFEST.write_text(json.dumps(manifest(version), separators=(",", ":")) + "\n", encoding="utf-8")
-            git("commit", "--only", "-m", f"Поднял версию до {version} [skip ci]", "--", str(VERSION), str(MANIFEST))
-        release_sha = git("rev-parse", "HEAD")
-        refspecs = [f"{release_sha}:{ref}"]
-        if bump:
-            refspecs.append(f"{release_sha}:{MAIN}")
-        current_main = git("ls-remote", "origin", MAIN)
-        if current_main != f"{head}\t{MAIN}":
-            raise ValueError("Удалённый main изменился во время подготовки выпуска.")
-        git("push", "--atomic", "--no-follow-tags", "origin", *refspecs)
-        if not local_target:
-            git("update-ref", ref, release_sha, "")
-
-    if local_tag_target(ref) != git("rev-parse", "HEAD"):
-        raise ValueError(f"Тег {tag} не указывает на релизный коммит.")
-    return tag
+    major, minor, patch = version_tuple(tag)
+    version = f"{major}.{minor}.{patch + 1}"
+    VERSION.write_text(f"{version}\n", encoding="utf-8")
+    MANIFEST.write_text(json.dumps(manifest(version), separators=(",", ":")) + "\n", encoding="utf-8")
+    git("commit", "--only", "-m", f"Поднял версию до {version} [skip ci]", "--", str(VERSION), str(MANIFEST))
+    bump, *parents = git("rev-list", "--parents", "-1", "HEAD").split()
+    if parents != [head]:
+        raise ValueError("Коммит версии должен следовать сразу за проверенным коммитом.")
+    # Even a concurrent rewind of main must block the bump, not just a divergent push.
+    git("push", "--no-follow-tags", f"--force-with-lease={MAIN}:{head}", "origin", f"{bump}:{MAIN}")
+    return f"v{version}"
 
 
 def main():

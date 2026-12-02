@@ -200,7 +200,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn('prefix.install "THIRD_PARTY_NOTICES.md"', ruby)
         self.assertIn('assert_match "tui-plist-editor v1.2.3", shell_output("#{bin}/tui-plist-editor --version")', ruby)
 
-    def test_package_commit_is_a_deterministic_root_with_only_package_files(self):
+    def test_package_commit_preserves_source_tree_and_has_one_deterministic_parent(self):
         with tempfile.TemporaryDirectory() as path:
             directory = Path(path)
             repo = directory / "repo"
@@ -212,22 +212,41 @@ class ReleaseTest(unittest.TestCase):
             with patch.object(release, "ROOT", repo):
                 git = release.git
                 git("init", "--quiet")
-                (repo / "source.rs").write_text("Unrelated source file", encoding="ascii")
-                git("add", "source.rs")
+                (repo / "src").mkdir()
+                source = repo / "src" / "entry"
+                source.write_text("Source", encoding="ascii")
+                source.chmod(0o755)
+                (repo / "zz suffix ").write_text("Tracked name with spaces", encoding="ascii")
+                git("add", "src", "zz suffix ")
                 git("-c", "user.name=Test", "-c", "user.email=test@example.com",
                     "-c", "commit.gpgSign=false", "commit", "-m", "Source")
                 sha = git("rev-parse", "HEAD")
+                source.write_text("Unrelated staged change", encoding="ascii")
+                git("add", "src")
+                staged = git("write-tree")
                 revision = release.package_commit(output, self.tag, sha)
                 self.assertEqual(release.package_commit(output, self.tag, sha), revision)
-                self.assertEqual(git("rev-list", "--parents", "-1", revision), revision)
+                self.assertEqual(git("rev-list", "--parents", "-1", revision), f"{revision} {sha}")
                 self.assertEqual(git("show", "-s", "--format=%ct", revision), git("show", "-s", "--format=%ct", sha))
                 self.assertEqual(git("show", f"{revision}:{SOURCE}"), sha)
+                archive = archive_name(self.tag)
                 self.assertEqual(git("ls-tree", "--name-only", revision).splitlines(),
-                                 sorted([CHECKSUMS, SOURCE, archive_name(self.tag)]))
+                                 sorted(["src", "zz suffix ", CHECKSUMS, SOURCE, archive]))
+                self.assertEqual(git("ls-tree", revision, "src"), git("ls-tree", sha, "src"))
+                for name in (archive, CHECKSUMS):
+                    self.assertEqual(git("rev-parse", f"{revision}:{name}"),
+                                     git("hash-object", "--no-filters", str(output / name)))
+                self.assertEqual(git("write-tree"), staged)
                 self.assertEqual(git("rev-parse", "HEAD"), sha)
                 self.assertEqual(git("tag", "--list"), "")
+                (repo / SOURCE).write_text("Tracked provenance", encoding="ascii")
+                git("add", SOURCE)
+                git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "-c", "commit.gpgSign=false", "commit", "-m", "Reserve SOURCE")
+                with self.assertRaisesRegex(ValueError, "дереве исходников"):
+                    release.package_commit(output, self.tag, git("rev-parse", "HEAD"))
 
-    def test_publish_resumes_draft_and_tags_only_after_publication(self):
+    def test_publish_resumes_partial_upload_and_pinned_draft_without_touching_published_assets(self):
         sha = "b" * 40
         env = {
             "GITHUB_TOKEN": "mock-token",
@@ -249,9 +268,22 @@ class ReleaseTest(unittest.TestCase):
         main = sha
         first = archive_name(self.tag)
         interrupted = False
+        publish_interrupted = False
+        cleanup_interrupted = False
+        staged = None
+        release_tag = f"brew-{self.tag}"
+        ref = f"refs/tags/{release_tag}"
+        stage_ref = f"refs/heads/release-staging/{release_tag}"
+
+        def local_git(*args):
+            self.assertEqual(args, ("rev-parse", "--verify", "HEAD"))
+            return sha
+
+        def lookup(_, remote_ref):
+            return {"refs/heads/main": main, ref: remote, stage_ref: staged}[remote_ref]
 
         def api(token, output, method, url, status, *, payload=None, asset=None, response_type=dict):
-            nonlocal record, interrupted
+            nonlocal record, interrupted, publish_interrupted, remote
             self.assertEqual(token, env["GITHUB_TOKEN"])
             if method == "GET" and url == f"{releases_url}?limit=50&page=1":
                 self.assertIs(response_type, list)
@@ -261,8 +293,11 @@ class ReleaseTest(unittest.TestCase):
                 return list(assets.values())
             if method == "POST" and url == releases_url:
                 self.assertIsNone(record)
+                self.assertEqual(staged, self.revision)
                 self.assertTrue(payload["draft"])
-                self.assertEqual(payload["target_commitish"], sha)
+                self.assertEqual(payload["target_commitish"], self.revision)
+                self.assertEqual(payload["tag_name"], release_tag)
+                self.assertEqual(payload["name"], release_tag)
                 self.assertIn(sha, payload["body"])
                 self.assertIn(self.revision, payload["body"])
                 record = {"id": 1, **payload}
@@ -286,36 +321,62 @@ class ReleaseTest(unittest.TestCase):
                 return None
             if method == "PATCH" and url == f"{releases_url}/1":
                 self.assertEqual(set(assets), {first, CHECKSUMS, FORMULA})
-                self.assertFalse(payload["draft"])
-                for item in assets.values():
-                    digest = hashlib.sha256(item["contents"]).hexdigest()
-                    self.assertIn(f"`{item['name']}`: `{digest}` (`{item['id']}`)", payload["body"])
+                self.assertTrue(record["draft"])
+                if "draft" in payload:
+                    self.assertFalse(payload["draft"])
+                    self.assertEqual(staged, self.revision)
+                    self.assertIn(remote, (None, self.revision))
+                    remote = payload["target_commitish"]  # Forgejo создаёт тег до сохранения статуса.
+                    self.assertEqual(payload["target_commitish"], self.revision)
+                    if not publish_interrupted:
+                        publish_interrupted = True
+                        raise ValueError("simulated publication interruption")
+                else:
+                    for item in assets.values():
+                        digest = hashlib.sha256(item["contents"]).hexdigest()
+                        self.assertIn(f"`{item['name']}`: `{digest}` (`{item['id']}`)", payload["body"])
                 record.update(payload)
                 return record.copy()
             self.fail(f"Unexpected API request: {method} {url}")
 
         def push(*args):
-            nonlocal remote
-            self.assertFalse(record["draft"])
-            self.assertEqual(args, ("push", "--no-follow-tags", "origin",
-                                    f"{self.revision}:refs/tags/brew-{self.tag}"))
+            nonlocal staged, cleanup_interrupted
+            if args[-1] == f"{self.revision}:{stage_ref}":
+                self.assertEqual(args, ("push", "--no-follow-tags", f"--force-with-lease={stage_ref}:",
+                                        "origin", f"{self.revision}:{stage_ref}"))
+                self.assertIsNone(staged)
+                staged = self.revision
+            else:
+                self.assertEqual(args, ("push", "--no-follow-tags", f"--force-with-lease={stage_ref}:{self.revision}",
+                                        "origin", f":{stage_ref}"))
+                self.assertEqual(staged, self.revision)
+                self.assertEqual(remote, self.revision)
+                self.assertFalse(record["draft"])
+                if not cleanup_interrupted:
+                    cleanup_interrupted = True
+                    raise ValueError("simulated cleanup interruption")
+                staged = None
             pushes.append(args)
-            remote = self.revision
 
         with tempfile.TemporaryDirectory() as path:
             output = Path(path)
             self.make_assets(output)
             with (patch.dict(os.environ, env, clear=True),
-                  patch.object(release, "git", return_value=sha),
+                  patch.object(release, "git", side_effect=local_git),
                   patch.object(release, "package_commit", return_value=self.revision),
-                  patch.object(release, "remote_package",
-                               side_effect=lambda _, ref: main if ref == "refs/heads/main" else remote),
+                  patch.object(release, "remote_package", side_effect=lookup),
                   patch.object(release, "git_remote", side_effect=push),
                   patch.object(release, "api_request", side_effect=api)):
                 with self.assertRaisesRegex(ValueError, "simulated upload interruption"):
                     release.publish(output)
                 self.assertEqual(uploads, [first])
-                self.assertEqual(pushes, [])
+                self.assertEqual(len(pushes), 1)
+                self.assertIsNone(remote)
+                staged = "d" * 40
+                with self.assertRaisesRegex(ValueError, "Временная ветка"):
+                    release.publish(output)
+                self.assertEqual(deleted, [])
+                staged = self.revision
 
                 contents = assets[first]["contents"]
                 assets[first]["contents"] = b"x" * len(contents)
@@ -325,33 +386,62 @@ class ReleaseTest(unittest.TestCase):
                     release.publish(output)
                 self.assertEqual(deleted, [])
                 record["body"] = body
+                record["target_commitish"] = sha
+                with self.assertRaisesRegex(ValueError, "не соответствует пакету"):
+                    release.publish(output)
+                self.assertEqual(deleted, [])
+                record["target_commitish"] = self.revision
 
                 main = "c" * 40
                 with self.assertRaisesRegex(ValueError, "main изменился"):
                     release.publish(output)
                 self.assertEqual(uploads, [first])
-                self.assertEqual(pushes, [])
+                self.assertEqual(len(pushes), 1)
+                main = sha
+                with self.assertRaisesRegex(ValueError, "simulated publication interruption"):
+                    release.publish(output)
+                self.assertTrue(record["draft"])
+                self.assertEqual(remote, self.revision)
+                remote = "d" * 40
+                with self.assertRaisesRegex(ValueError, "другой пакет"):
+                    release.publish(output)
+                self.assertEqual(len(pushes), 1)
+                remote = self.revision
+                main = "c" * 40
+                with self.assertRaisesRegex(ValueError, "main изменился"):
+                    release.publish(output)
                 main = sha
 
-                release.publish(output)
+                with self.assertRaisesRegex(ValueError, "simulated cleanup interruption"):
+                    release.publish(output)
+                self.assertFalse(record["draft"])
+                self.assertEqual(staged, self.revision)
                 self.assertIn(f'url "{self.ssh_url}"', assets[FORMULA]["contents"].decode("ascii"))
                 self.assertEqual(assets[first]["contents"], contents)
-                release.publish(output)
-                self.assertEqual(uploads, [first, first, CHECKSUMS, FORMULA])
-                self.assertEqual(deleted, [first])
-                self.assertEqual(len(pushes), 1)
                 asset_id = assets[CHECKSUMS]["id"]
                 assets[CHECKSUMS]["id"] = 999
                 with self.assertRaisesRegex(ValueError, "ожидаемых вложений"):
                     release.publish(output)
-                self.assertEqual(len(pushes), 1)
+                self.assertEqual(staged, self.revision)
                 self.assertEqual(deleted, [first])
                 assets[CHECKSUMS]["id"] = asset_id
 
                 assets[CHECKSUMS]["size"] += 1
                 with self.assertRaises(ValueError):
                     release.publish(output)
-                self.assertEqual(len(pushes), 1)
+                self.assertEqual(staged, self.revision)
+                assets[CHECKSUMS]["size"] -= 1
+                remote = None
+                with self.assertRaisesRegex(ValueError, "Тег опубликованного релиза"):
+                    release.publish(output)
+                self.assertEqual(staged, self.revision)
+                remote = self.revision
+                release.publish(output)
+                self.assertIsNone(staged)
+                release.publish(output)
+                self.assertEqual(uploads, [first, first, CHECKSUMS, FORMULA])
+                self.assertEqual(deleted, [first])
+                self.assertEqual(len(pushes), 2)
 
     def test_delete_attachment_accepts_empty_204_response(self):
         def response(args, **kwargs):
@@ -365,7 +455,7 @@ class ReleaseTest(unittest.TestCase):
                 "https://example.com/api/v1/repos/owner/repo/releases/1/assets/2", 204,
             ))
 
-    def test_main_is_rechecked_before_draft_publication_and_package_tag(self):
+    def test_main_is_rechecked_before_staging_and_before_publication(self):
         sha = "b" * 40
         env = {
             "GITHUB_TOKEN": "mock-token", "GITHUB_EVENT_NAME": "push",
@@ -380,14 +470,13 @@ class ReleaseTest(unittest.TestCase):
                 record = None
                 assets = {}
                 checks = 0
-                mutations = []
 
                 def remote(_, ref):
                     nonlocal checks
                     if ref == "refs/heads/main":
                         checks += 1
                         return "c" * 40 if checks == stale_at else sha
-                    return None
+                    return self.revision if ref.startswith("refs/heads/release-staging/") and push.called else None
 
                 def api(token, output, method, url, status, *, payload=None, asset=None, response_type=dict):
                     nonlocal record
@@ -395,7 +484,6 @@ class ReleaseTest(unittest.TestCase):
                         return [] if record is None else [record.copy()]
                     if method == "GET":
                         return list(assets.values())
-                    mutations.append(method)
                     if method == "POST" and asset is None:
                         record = {"id": 1, **payload}
                         return record.copy()
@@ -413,9 +501,11 @@ class ReleaseTest(unittest.TestCase):
                       patch.object(release, "api_request", side_effect=api)):
                     with self.assertRaisesRegex(ValueError, "main изменился"):
                         release.publish(output)
-                    push.assert_not_called()
-                    self.assertEqual(record["draft"], stale_at == 2)
-                    self.assertEqual("PATCH" in mutations, stale_at == 3)
+                    self.assertEqual(push.called, stale_at == 3)
+                    if stale_at == 2:
+                        self.assertIsNone(record)
+                    else:
+                        self.assertTrue(record["draft"])
 
     def test_publish_requires_ci_token(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ValueError, "GITHUB_TOKEN"):

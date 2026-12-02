@@ -9,7 +9,7 @@ from publish_github import publish
 
 class GitHubReleaseTests(unittest.TestCase):
     repo = "example/project"
-    tag = "v1.2.3"
+    tag = "brew-v1.2.3"
     sha = "a" * 40
     tag_endpoint = f"repos/{repo}/git/ref/tags/{tag}"
     releases_endpoint = f"repos/{repo}/releases?per_page=100"
@@ -21,7 +21,7 @@ class GitHubReleaseTests(unittest.TestCase):
         self.api = self.enterContext(patch("publish_github.api"))
         self.gh = self.enterContext(patch("publish_github.gh"))
         self.assets = []
-        archive = f"tui-plist-editor-{self.tag}-darwin-arm64.tar.gz"
+        archive = "tui-plist-editor-v1.2.3-darwin-arm64.tar.gz"
         payload = b"arm64"
         manifest = f"{hashlib.sha256(payload).hexdigest()}  {archive}\n".encode("ascii")
         files = {archive: payload, "SHA256SUMS": manifest}
@@ -100,6 +100,12 @@ class GitHubReleaseTests(unittest.TestCase):
         self.publish()
         self.assertEqual(self.api.call_args_list[:2],
                          [call(self.tag_endpoint), call(f"repos/{self.repo}/git/tags/{tag_sha}")])
+        self.gh.assert_not_called()
+
+    def test_plain_version_tag_does_not_publish(self):
+        with self.assertRaisesRegex(ValueError, "brew-v"):
+            publish(self.repo, "v1.2.3", self.sha, self.output)
+        self.api.assert_not_called()
         self.gh.assert_not_called()
 
     def test_empty_archive_is_rejected_before_contacting_github(self):
