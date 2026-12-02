@@ -5,7 +5,7 @@ use plist_editor_core::{
     job::Config,
     store::Record,
 };
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap, fmt::Write as _};
 
 const MIN_WIDTH: u16 = 50;
 const MIN_HEIGHT: u16 = 12;
@@ -31,6 +31,14 @@ struct Editor {
     cursor: usize,
     kind: Kind,
     literal_mode: bool,
+}
+
+pub(crate) enum FieldValue<'a> {
+    Plain(Cow<'a, str>),
+    Editing {
+        before: Cow<'a, str>,
+        after: Cow<'a, str>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -291,19 +299,23 @@ impl Model {
                 .count()
     }
 
-    pub(crate) fn field_value(&self, row: &Row) -> String {
+    pub(crate) fn field_value<'a>(&'a self, row: &'a Row) -> FieldValue<'a> {
         if let Some(editor) = self.editor.as_ref().filter(|editor| editor.id == row.id) {
             return if editor.kind == Kind::Scope {
-                format!("‹ {} ›", safe_inline(&editor.text))
+                FieldValue::Plain(format!("‹ {} ›", safe_inline(&editor.text)).into())
             } else {
-                cursor_text(&editor.text, editor.cursor)
+                let (before, after) = editor.text.split_at(editor.cursor);
+                FieldValue::Editing {
+                    before: safe_inline(before),
+                    after: safe_inline(after),
+                }
             };
         }
         let value = safe_inline(&row.value);
         if !value.is_empty() && !row.invalid && self.draft.begin(&row.id).is_empty() {
-            format!("{value} ({})", self.t("example", "пример"))
+            FieldValue::Plain(format!("{value} ({})", self.t("example", "пример")).into())
         } else {
-            value
+            FieldValue::Plain(value)
         }
     }
 
@@ -415,7 +427,7 @@ impl Model {
                 .to_owned();
         }
         if !self.status.is_empty() {
-            return safe_inline(&self.status);
+            return safe_inline(&self.status).into_owned();
         }
         if self.problem.is_some() || !self.warnings.is_empty() {
             return self
@@ -1633,26 +1645,24 @@ fn next_boundary(text: &str, cursor: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-fn cursor_text(text: &str, cursor: usize) -> String {
-    let cursor = cursor.min(text.len());
-    let cursor = (0..=cursor)
-        .rev()
-        .find(|index| text.is_char_boundary(*index))
-        .unwrap_or(0);
-    let (head, tail) = text.split_at(cursor);
-    format!("{}▏{}", safe_inline(head), safe_inline(tail))
-}
-
-fn safe_inline(text: &str) -> String {
-    text.chars()
-        .map(|character| match character {
-            '\n' => " ↵ ".to_owned(),
-            '\r' => "\\r".to_owned(),
-            '\t' => "\\t".to_owned(),
-            character if character.is_control() => format!("\\u{{{:x}}}", character as u32),
-            character => character.to_string(),
-        })
-        .collect()
+fn safe_inline(text: &str) -> Cow<'_, str> {
+    let Some(first) = text.find(char::is_control) else {
+        return Cow::Borrowed(text);
+    };
+    let mut value = String::with_capacity(text.len());
+    value.push_str(&text[..first]);
+    for ch in text[first..].chars() {
+        match ch {
+            '\n' => value.push('↵'),
+            '\r' => value.push_str("\\r"),
+            '\t' => value.push_str("\\t"),
+            ch if ch.is_control() => {
+                let _ = write!(value, "\\u{{{:x}}}", ch as u32);
+            }
+            ch => value.push(ch),
+        }
+    }
+    Cow::Owned(value)
 }
 
 fn safe_document_line(text: &str) -> String {

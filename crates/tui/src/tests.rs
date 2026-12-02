@@ -115,7 +115,12 @@ fn terminal_palette_keeps_accents_and_contrasting_focus() {
     app.press("tab");
     app.press("i");
     let frame = app.render();
-    let caret = frame.cells.iter().find(|cell| cell.symbol == "▏").unwrap();
+    let caret = frame
+        .cells
+        .iter()
+        .find(|cell| cell.attributes.contains(Attributes::UNDERLINE))
+        .unwrap();
+    assert_eq!(caret.symbol, " ");
     assert_eq!(caret.fg, Color::DEFAULT_FOREGROUND);
     assert!(!caret.attributes.contains(Attributes::INVERSE));
     let y = (0..frame.height)
@@ -128,6 +133,78 @@ fn terminal_palette_keeps_accents_and_contrasting_focus() {
             .attributes
             .contains(Attributes::INVERSE)
     }));
+}
+
+#[test]
+fn moving_the_caret_keeps_argument_text_and_real_spaces_in_place() {
+    let mut records = fixture_records();
+    records[0]
+        .config
+        .job
+        .program_arguments
+        .push("Я  界Z".into());
+    let (app, model, _) = test_app(records);
+    {
+        let mut model = model.borrow_mut();
+        model.pane = Pane::Fields;
+        model.selected_field = Some(FieldId::Argument(1));
+    }
+    app.press("i");
+    let check = |column| {
+        let frame = app.render();
+        let y = (0..frame.height)
+            .find(|&y| frame.row(y).contains("›   • Я  界Z"))
+            .expect("the caret must not displace any text");
+        let start = (0..frame.width)
+            .find(|&x| frame.cell(x, y).unwrap().symbol == "Я")
+            .unwrap();
+        assert!(
+            frame
+                .cell(start + column, y)
+                .unwrap()
+                .attributes
+                .contains(Attributes::UNDERLINE)
+        );
+    };
+    check(6);
+    app.press("home");
+    check(0);
+    for column in [1, 2, 3, 5, 6] {
+        app.press("right");
+        check(column);
+    }
+    app.press("left");
+    app.type_text("!");
+    app.press("esc");
+    assert_eq!(model.borrow().draft.begin(&FieldId::Argument(1)), "Я  界!Z");
+}
+
+#[test]
+fn command_heading_describes_the_executable_above_the_argument_values() {
+    for (lang, heading) in [
+        (Lang::En, "ProgramArguments (Executable, arguments…)"),
+        (Lang::Ru, "ProgramArguments (Программа, аргументы…)"),
+    ] {
+        let mut records = fixture_records();
+        records[0]
+            .config
+            .job
+            .program_arguments
+            .push("feedback".into());
+        let (app, model, _) = test_app(records);
+        model.borrow_mut().lang = lang;
+        app.press("tab");
+        let frame = app.render();
+        let y = (0..frame.height)
+            .find(|&y| frame.row(y).contains(heading))
+            .expect("the array header identifies its executable");
+        assert!(frame.row(y + 1).contains("    • /usr/bin/true"));
+        assert!(frame.row(y + 2).contains("    • feedback"));
+        app.press("/");
+        app.type_text("/usr/bin/true");
+        app.press("enter");
+        assert_eq!(model.borrow().selected_field, Some(FieldId::Argument(0)));
+    }
 }
 
 #[test]

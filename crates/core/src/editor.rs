@@ -116,14 +116,16 @@ impl Draft {
         );
         rows.push(self.row(FieldId::Scope, "Scope", self.base.scope.to_string()));
 
-        rows.push(self.row(FieldId::ProgramArguments, "ProgramArguments", String::new()));
+        rows.push(self.row(
+            FieldId::ProgramArguments,
+            lang.text(
+                "ProgramArguments (Executable, arguments…)",
+                "ProgramArguments (Программа, аргументы…)",
+            ),
+            String::new(),
+        ));
         let arg_count = self.base.job.program_arguments.len().max(1);
         for index in 0..arg_count {
-            let title = if index == 0 {
-                lang.text("• Executable", "• Программа")
-            } else {
-                "•"
-            };
             let raw = self
                 .base
                 .job
@@ -136,7 +138,7 @@ impl Draft {
             } else {
                 argument_display(&raw)
             };
-            rows.push(self.row(FieldId::Argument(index), title, value));
+            rows.push(self.row(FieldId::Argument(index), "•", value));
         }
         rows.push(self.row(
             FieldId::AddArgument,

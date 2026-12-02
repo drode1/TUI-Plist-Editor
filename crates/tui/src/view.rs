@@ -11,7 +11,7 @@ use opentui::{
 
 use plist_editor_core::editor::Draft;
 
-use crate::model::{Model, Pane, RightPanel};
+use crate::model::{FieldValue, Model, Pane, RightPanel};
 
 pub(crate) struct Ui {
     header: Text,
@@ -215,13 +215,33 @@ pub(crate) fn refresh(app: &App, model: &Model, ui: &Ui) {
             };
             let invalid = if row.invalid { "! " } else { "" };
             let value = model.field_value(&row);
-            let separator = match (row.title.as_str(), value.is_empty()) {
-                (_, true) => "",
-                ("•", false) => " ",
+            let separator = match &value {
+                FieldValue::Plain(text) if text.is_empty() => "",
+                _ if row.title == "•" => " ",
                 _ => ": ",
             };
-            let label = format!("{marker}{indent}{invalid}{}{separator}", row.title);
-            let text = Text::new(app, [Span::styled(label, label_style), Span::raw(value)]);
+            let label = Span::styled(
+                format!("{marker}{indent}{invalid}{}{separator}", row.title),
+                label_style,
+            );
+            let text = match value {
+                FieldValue::Plain(value) => Text::new(app, [label, Span::raw(value)]),
+                FieldValue::Editing { before, after } => {
+                    let (cell, rest) = match after.chars().next() {
+                        Some(ch) => after.split_at(ch.len_utf8()),
+                        None => (" ", ""),
+                    };
+                    Text::new(
+                        app,
+                        [
+                            label,
+                            Span::raw(before),
+                            Span::styled(cell, Style::new().underline()),
+                            Span::raw(rest),
+                        ],
+                    )
+                }
+            };
             add(text, active);
         }
     }
