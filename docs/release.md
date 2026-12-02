@@ -2,7 +2,7 @@
 
 ## Политика версий
 
-Версию назначает [Forgejo Actions](../.forgejo/workflows/ci.yml). Workflow проверяет `main` и PR: Rust-тесты ядра, проверки скриптов выпуска и UI-компоненты на macOS для Apple Silicon (`aarch64-apple-darwin`). На `main` после успешной проверки CI публикует ещё не выпущенную версию из [`VERSION`](../VERSION). Если эта версия уже принадлежит предыдущему коммиту, CI поднимает PATCH, сохраняет `VERSION` и [`.version-bump.json`](../.version-bump.json) коммитом с `[skip ci]` и выпускает его.
+Версию назначает [Forgejo Actions](../.forgejo/workflows/ci.yml). На `main` и PR `verify` проверяет ядро Rust и скрипты выпуска, затем собирает бинарник. На `main` после успешного `verify` запускается `release`. Он публикует ещё не выпущенную версию из [`VERSION`](../VERSION). Если эта версия уже принадлежит предыдущему коммиту, CI поднимает PATCH, сохраняет `VERSION` и [`.version-bump.json`](../.version-bump.json) коммитом с `[skip ci]` и выпускает его.
 
 | Бамп | Когда |
 |---|---|
@@ -14,9 +14,7 @@
 
 ## Проверки и сборка
 
-Linux job запускает Rust-тесты ядра и тесты скриптов выпуска. TUI и выпуск проверяются на Apple Silicon с macOS SDK и Rust 1.100.1. CI собирает `aarch64-apple-darwin`. Команда `python3 -B scripts/fetch-opentui.py aarch64-apple-darwin` проверяет нативную библиотеку и возвращает абсолютный путь для `OPENTUI_LIB_DIR`. Для Forgejo нужен Apple Silicon runner с меткой `macos-15`.
-
-На macOS runner Forgejo заранее нужны Rust 1.100.1, Python 3.11 или новее и Node для `actions/checkout`. Используйте изолированный runner без пользовательских учётных данных. Не запускайте недоверенный PR на личном Mac или на runner с ключами публикации.
+Оба job работают на обычном Linux runner. Для выпуска `cargo build --locked --release --target aarch64-apple-darwin` использует нативный архив OpenTUI, линкер из Rust 1.100.1 и [описания системных библиотек macOS](https://github.com/apple-cross-toolchain/apple-sdk-gen/releases/tag/0.0.5). CI проверяет SHA-256 скачанных архивов. Xcode и macOS runner не нужны. Homebrew устанавливает готовый бинарник, не компилирует Rust и не скачивает SDK.
 
 Выпуск `vX.Y.Z` содержит:
 
@@ -34,7 +32,7 @@ CI загружает файлы в черновик, сверяет ID и ра�
 
 ## GitHub
 
-[GitHub Actions](../.github/workflows/ci.yml) проверяет PR и `main`. При создании тега с префиксом `v` GitHub проверяет его формат и коммит. Стабильный тег должен совпадать с `VERSION`. После проверки CI собирает архив для Apple Silicon на macOS и публикует его вместе с `SHA256SUMS` в GitHub Releases. Архив включает `LICENSE` и `THIRD_PARTY_NOTICES.md`. Повторный запуск не заменяет опубликованные файлы.
+[GitHub Actions](../.github/workflows/ci.yml) проверяет PR и `main`. При создании тега с префиксом `v` GitHub проверяет его формат и коммит. Стабильный тег должен совпадать с `VERSION`. После проверки CI на Linux собирает архив для Apple Silicon и публикует его вместе с `SHA256SUMS` в GitHub Releases. Архив включает `LICENSE` и `THIRD_PARTY_NOTICES.md`. Повторный запуск не заменяет опубликованные файлы.
 
 GitHub не назначает версии и не создаёт релизные теги. Для тега используется событие `create`, поскольку коммит patch-бампа содержит `[skip ci]`. Если выпуск не запустился, запустите `CI` вручную с выбором тега.
 
@@ -51,7 +49,7 @@ Workflow `Autobump tui-plist-editor` запускается в tap по расп
 
 Для отдельной формулы исходного сервера CI по умолчанию выводит SSH URL из имени репозитория. Для нестандартного SSH-порта задайте переменную `BREW_GIT_URL` в Actions.
 
-Локальную упаковку можно проверить только на macOS:
+Локальная проверка упаковки на macOS или Linux (на Linux нужны GNU tar, `zstd` и Rust target `aarch64-apple-darwin`):
 
 ```sh
 python3 -B scripts/release.py build "v$(cat VERSION)" /tmp/tui-plist-editor-release

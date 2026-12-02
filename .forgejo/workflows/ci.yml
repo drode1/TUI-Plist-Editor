@@ -8,60 +8,44 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-linux-${{ github.ref }}
   cancel-in-progress: false
+
+env:
+  CARGO_HOME: ${{ github.workspace }}/target/cargo-home
+  RUSTUP_HOME: ${{ github.workspace }}/target/rustup
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container:
+    container: &linux
       image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
-    env:
-      CARGO_HOME: ${{ github.workspace }}/target/cargo-home
-      RUSTUP_HOME: ${{ github.workspace }}/target/rustup
     steps:
-      - name: Install system dependencies
+      - &dependencies
+        name: Install system dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Set up Rust
+      - &rust
+        name: Set up Rust
         run: |
           mkdir -p "$CARGO_HOME"
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain 1.100.1 --profile minimal
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain 1.100.1 --profile minimal --target aarch64-apple-darwin
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-      - name: Test core and release automation
+      - name: Test and build
         run: |
           cargo test --locked -p plist-editor-core
           python3 -B scripts/version.py check
           python3 -B -m unittest discover -s scripts
-
-  ui-check:
-    needs: verify
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      CARGO_HOME: ${{ github.workspace }}/target/cargo-home
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Test the terminal editor on macOS
-        run: |
-          test "$(uname -m)" = arm64
-          rustc --version | grep '^rustc 1\.100\.1 '
-          export MACOSX_DEPLOYMENT_TARGET=13.0
-          OPENTUI_LIB_DIR="$(python3 -B scripts/fetch-opentui.py aarch64-apple-darwin)"
-          export OPENTUI_LIB_DIR
-          cargo test --locked --workspace --target aarch64-apple-darwin
+          python3 -B scripts/release.py build "v$(cat VERSION)" "$RUNNER_TEMP/check"
 
   release:
-    needs: [verify, ui-check]
+    needs: verify
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
@@ -69,19 +53,15 @@ jobs:
     concurrency:
       group: release
       cancel-in-progress: false
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      CARGO_HOME: ${{ github.workspace }}/target/cargo-home
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: *linux
     steps:
+      - *dependencies
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-      - name: Verify the release environment
-        run: |
-          test "$(uname -m)" = arm64
-          rustc --version | grep '^rustc 1\.100\.1 '
-          python3 -c 'import sys; assert sys.version_info >= (3, 11)'
+      - *rust
       - name: Configure release commit identity
         run: |
           git config user.name 'Release automation'

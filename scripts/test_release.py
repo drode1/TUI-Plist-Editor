@@ -131,7 +131,7 @@ class ReleaseTest(unittest.TestCase):
             target = "aarch64-apple-darwin"
             native = root / "target" / "native" / target
             native.mkdir(parents=True)
-            binary_payload = b"arm64 CLI payload"
+            binary_payload = bytes.fromhex("cffaedfe 0c000001 00000000 02000000") + b"CLI payload"
 
             def run(command, **kwargs):
                 if command[0] == "python3":
@@ -150,7 +150,6 @@ class ReleaseTest(unittest.TestCase):
 
             with (patch.object(release, "ROOT", root),
                   patch.object(release.platform, "system", return_value="Darwin"),
-                  patch.object(release.platform, "machine", return_value="arm64"),
                   patch.object(release.subprocess, "run", side_effect=run),
                   patch.object(release, "third_party_notices", return_value="notices")):
                 release.build(self.tag, output)
@@ -163,22 +162,20 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual((output / CHECKSUMS).read_text(encoding="ascii"),
                              f"{digest}  {archive.name}\n")
 
-    def test_build_rejects_linux_without_running_build_commands(self):
-        with (tempfile.TemporaryDirectory() as path,
-              patch.object(release.platform, "system", return_value="Linux"),
-              patch.object(release.subprocess, "run") as command,
-              self.assertRaisesRegex(ValueError, "macOS SDK")):
-            release.build(self.tag, Path(path) / "release")
-        command.assert_not_called()
-
-    def test_build_rejects_intel_host_for_apple_silicon_release(self):
-        with (tempfile.TemporaryDirectory() as path,
-              patch.object(release.platform, "system", return_value="Darwin"),
-              patch.object(release.platform, "machine", return_value="x86_64"),
-              patch.object(release.subprocess, "run") as command,
-              self.assertRaisesRegex(ValueError, "Apple Silicon")):
-            release.build(self.tag, Path(path) / "release")
-        command.assert_not_called()
+    def test_build_does_not_package_linux_or_intel_binaries(self):
+        for header in (b"\x7fELF", bytes.fromhex("cffaedfe 07000001 03000000 02000000")):
+            with self.subTest(header=header), tempfile.TemporaryDirectory() as path:
+                root = Path(path)
+                directory = root / "target" / release.RUST_TARGET / "release"
+                directory.mkdir(parents=True)
+                (directory / NAME).write_bytes(header + bytes(32))
+                output = root / "package"
+                with (patch.object(release, "ROOT", root),
+                      patch.object(release, "fetch_opentui_lib_dir", return_value=root),
+                      patch.object(release.subprocess, "run"),
+                      self.assertRaisesRegex(ValueError, "Mach-O arm64")):
+                    release.build(self.tag, output)
+                self.assertEqual(list(output.iterdir()), [])
 
     def make_assets(self, directory):
         archive = archive_name(self.tag)

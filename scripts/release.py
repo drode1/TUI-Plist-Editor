@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import struct
 import subprocess
 import sys
 import tarfile
@@ -201,9 +202,6 @@ def fetch_opentui_lib_dir(target):
 
 def build(tag, output):
     tag = require_tag(tag)
-    if (platform.system() != "Darwin"
-            or platform.machine().lower() not in {"arm64", "aarch64"}):
-        raise ValueError("Сборка релиза Rust с OpenTUI требует macOS Apple Silicon и macOS SDK.")
     output.mkdir(parents=True, exist_ok=True)
     native_dir = fetch_opentui_lib_dir(RUST_TARGET)
     env = os.environ | {
@@ -212,11 +210,15 @@ def build(tag, output):
         "OPENTUI_LIB_DIR": str(native_dir),
         "RELEASE_VERSION": tag.removeprefix("v"),
     }
-    subprocess.run(
-        ["cargo", "build", "--locked", "--bin", NAME, "--release", "--target", RUST_TARGET],
-        cwd=ROOT, env=env, check=True,
-    )
+    command = ["cargo", "build", "--locked", "--release", "--bin", NAME, "--target", RUST_TARGET]
+    if platform.system() == "Linux":
+        command = ["sh", "scripts/with-darwin-linker.sh", *command]
+    subprocess.run(command, cwd=ROOT, env=env, check=True)
     binary = ROOT / "target" / RUST_TARGET / "release" / NAME
+    with binary.open("rb") as executable:
+        # mach_header_64: MH_MAGIC_64, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, MH_EXECUTE.
+        if executable.read(16) != struct.pack("<4I", 0xFEEDFACF, 0x0100000C, 0, 2):
+            raise ValueError("Для выпуска нужен исполняемый Mach-O arm64.")
     write_archive(binary, third_party_notices(native_dir), output / archive_name(tag))
     digest = archive_digest(output, tag)
     (output / CHECKSUMS).write_text(checksum_list(tag, digest), encoding="ascii")

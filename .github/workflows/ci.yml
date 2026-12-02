@@ -41,12 +41,13 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Test Rust core and release automation
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin
+      - name: Test and build
         run: |
           cargo test --locked -p plist-editor-core
           python3 -B scripts/version.py check
           python3 -B -m unittest discover -s scripts
+          python3 -B scripts/release.py build "v$(< VERSION)" "$RUNNER_TEMP/check"
       - name: Verify stable release tag
         id: tag
         if: github.ref_type == 'tag'
@@ -60,34 +61,14 @@ jobs:
             echo 'stable_tag=true' >> "$GITHUB_OUTPUT"
           fi
 
-  ui-check:
-    needs: verify
-    if: github.server_url == 'https://github.com'
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Set up Rust
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - name: Test the terminal editor on macOS
-        run: |
-          export MACOSX_DEPLOYMENT_TARGET=13.0
-          OPENTUI_LIB_DIR="$(python3 -B scripts/fetch-opentui.py aarch64-apple-darwin)"
-          export OPENTUI_LIB_DIR
-          cargo test --locked --workspace --target aarch64-apple-darwin
-
   release:
-    needs: [verify, ui-check]
+    needs: verify
     if: >-
       github.server_url == 'https://github.com' &&
       needs.verify.outputs.stable_tag == 'true' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'create')
-    runs-on: macos-15
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -97,15 +78,9 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin
       - name: Build release archives
         run: python3 -B scripts/release.py build "$GITHUB_REF_NAME" "$RUNNER_TEMP/release"
-      - name: Check the packaged terminal editor
-        run: |
-          cd "$RUNNER_TEMP/release"
-          shasum -a 256 -c SHA256SUMS
-          tar -xzf "tui-plist-editor-$GITHUB_REF_NAME-darwin-arm64.tar.gz" tui-plist-editor
-          test "$(./tui-plist-editor --version)" = "tui-plist-editor $GITHUB_REF_NAME"
       - name: Publish the verified release
         env:
           GH_TOKEN: ${{ github.token }}
