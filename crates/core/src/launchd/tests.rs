@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -305,17 +305,23 @@ fn occupied_named_launcher_is_never_overwritten() {
     config.job.display_name = "Existing Entry".to_owned();
     let target = manager.target(&config).unwrap();
     let launcher = manager.launcher_spec(&config, &target).path.unwrap();
-    fs::create_dir_all(launcher.parent().unwrap()).unwrap();
-    fs::set_permissions(
+    let mut private_dir = fs::DirBuilder::new();
+    private_dir.mode(0o700);
+    for path in [
+        manager.home.join("Library").as_path(),
+        target.parent().unwrap(),
         launcher.parent().unwrap(),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    ] {
+        private_dir.create(path).unwrap();
+    }
     fs::write(&launcher, b"foreign launcher").unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
 
     let error = manager.apply_inner(&config, true).unwrap_err();
-    assert!(format!("{error:#}").contains("not managed by the editor"));
+    assert!(
+        format!("{error:#}").contains("not managed by the editor"),
+        "{error:#}"
+    );
     assert_eq!(fs::read(&launcher).unwrap(), b"foreign launcher");
     assert!(!target.exists());
     assert!(
