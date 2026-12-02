@@ -19,11 +19,10 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: &linux
+    container:
       image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
     steps:
-      - &dependencies
-        name: Install system dependencies
+      - name: Install system dependencies
         run: |
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 zstd
@@ -31,8 +30,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - &rust
-        name: Set up Rust
+      - name: Set up Rust
         run: |
           mkdir -p "$CARGO_HOME"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain 1.100.1 --profile minimal --target aarch64-apple-darwin
@@ -55,13 +53,21 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container: *linux
+    container:
+      image: node:24-bookworm@sha256:49f7adaf9f1574bc45c20ea317139b39a59d7e758d0e93745e112fd85cb42623
     steps:
-      - *dependencies
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 zstd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-      - *rust
+      - name: Set up Rust
+        run: |
+          mkdir -p "$CARGO_HOME"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain 1.100.1 --profile minimal --target aarch64-apple-darwin
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
       - name: Configure release commit identity
         run: |
           git config user.name 'Release automation'
