@@ -341,7 +341,9 @@ class ReleaseTest(unittest.TestCase):
         def push(*args):
             nonlocal staged, cleanup_interrupted
             if args[-1] == f"{self.revision}:{stage_ref}":
-                self.assertEqual(args, ("push", "--no-follow-tags", f"--force-with-lease={stage_ref}:",
+                size = (output / first).stat().st_size
+                self.assertEqual(args, ("-c", f"http.postBuffer={size + 1024 * 1024}", "push",
+                                        "--no-follow-tags", f"--force-with-lease={stage_ref}:",
                                         "origin", f"{self.revision}:{stage_ref}"))
                 self.assertIsNone(staged)
                 staged = self.revision

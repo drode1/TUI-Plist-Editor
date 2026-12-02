@@ -420,7 +420,9 @@ def publish(output):
         release_id = verify_release(release, tag, revision)
     if (release is None or release["draft"]) and staged_revision is None:
         require_current_main(repo_url, sha)
-        git_remote("push", "--no-follow-tags", f"--force-with-lease={stage_ref}:",
+        # Send the already compressed archive in one length-delimited HTTP request.
+        post_buffer = expected[archive][0] + 1024 * 1024
+        git_remote("-c", f"http.postBuffer={post_buffer}", "push", "--no-follow-tags", f"--force-with-lease={stage_ref}:",
                    "origin", f"{revision}:{stage_ref}")
     if release is None:
         release = request("POST", releases, 201, payload={
