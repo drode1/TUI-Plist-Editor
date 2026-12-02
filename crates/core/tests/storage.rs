@@ -616,29 +616,34 @@ fn strict_yaml_rejects_duplicates_unknown_fields_multiple_documents_and_mismatch
     store.create(&config("com.example.good")).unwrap();
 
     let duplicate = valid.replacen("scope: user-agent", "scope: user-agent\nscope: daemon", 1);
-    fs::write(job_path(root.path(), "com.example.duplicate"), duplicate).unwrap();
+    replace_file(
+        &job_path(root.path(), "com.example.duplicate"),
+        duplicate.as_bytes(),
+    );
     let unknown = valid.replace("enabled: false", "enabled: false\nextra: true");
-    fs::write(job_path(root.path(), "com.example.unknown"), unknown).unwrap();
+    replace_file(
+        &job_path(root.path(), "com.example.unknown"),
+        unknown.as_bytes(),
+    );
 
     let non_string_key = valid.replace(
         "  ProgramArguments:",
         "  EnvironmentVariables:\n    1: invalid\n  ProgramArguments:",
     );
-    fs::write(
-        job_path(root.path(), "com.example.nonstring"),
-        non_string_key,
-    )
-    .unwrap();
-    fs::write(
-        job_path(root.path(), "com.example.multiple"),
-        format!("{valid}---\nother: document\n"),
-    )
-    .unwrap();
-    fs::write(
-        job_path(root.path(), "com.example.mismatch"),
-        valid.replace("com.example.good", "com.example.other"),
-    )
-    .unwrap();
+    replace_file(
+        &job_path(root.path(), "com.example.nonstring"),
+        non_string_key.as_bytes(),
+    );
+    replace_file(
+        &job_path(root.path(), "com.example.multiple"),
+        format!("{valid}---\nother: document\n").as_bytes(),
+    );
+    replace_file(
+        &job_path(root.path(), "com.example.mismatch"),
+        valid
+            .replace("com.example.good", "com.example.other")
+            .as_bytes(),
+    );
 
     let (records, warnings) = store.list();
     assert_eq!(records.len(), 1);
@@ -648,27 +653,23 @@ fn strict_yaml_rejects_duplicates_unknown_fields_multiple_documents_and_mismatch
         5,
         "each malformed file should have a diagnostic: {warnings:?}"
     );
-    assert!(warnings.iter().any(|warning| warning.contains("duplicate")));
-    assert!(
-        warnings
+    for (fixture, expected) in [
+        ("duplicate", "duplicate"),
+        ("unknown", "unknown field"),
+        ("nonstring", "string mapping key"),
+        ("multiple", "one YAML document"),
+        ("mismatch", "does not match"),
+    ] {
+        let filename = format!("com.example.{fixture}.yaml");
+        let prefix = format!("{filename:?}: ");
+        let diagnostic = warnings
             .iter()
-            .any(|warning| warning.contains("unknown field"))
-    );
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("string mapping key"))
-    );
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("one YAML document"))
-    );
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("does not match"))
-    );
+            .find_map(|warning| warning.strip_prefix(&prefix));
+        assert!(
+            diagnostic.is_some_and(|detail| detail.contains(expected)),
+            "{filename}: expected {expected:?}, got {diagnostic:?}"
+        );
+    }
 }
 
 #[test]
