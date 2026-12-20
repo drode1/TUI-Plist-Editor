@@ -2,7 +2,16 @@
 
 **English** | [Русский](README_RU.md)
 
-Edit macOS `launchd` jobs in the terminal. YAML is the source of each job. Saving and previewing never install a service. The editor only manages plists it installed.
+## Why
+
+Use this terminal editor to check a macOS `launchd` job before installing it. Edit the command and schedule in a form, save the job as YAML and inspect the generated plist without starting a service.
+
+- Search files and fields, then preview the XML with `p`.
+- Apply or disable a saved job separately. The editor manages only plists it installed.
+
+![The disabled demo.job runs /usr/bin/true at 09:00 daily when enabled.](docs/screenshots/job.png)
+
+*The disabled `demo.job` runs `/usr/bin/true` at 09:00 daily when enabled.* [Capture script](docs/screenshots/capture.sh)
 
 ## Install
 
@@ -44,6 +53,7 @@ The editor uses the [OpenTUI Rust bindings](https://opentui.com/docs/bindings/ru
 - [launchd scopes and safety checks](docs/launchd.md) (Russian)
 - [CI, releases and Homebrew updates](docs/release.md) (Russian)
 - [Changelog](CHANGELOG.md) (Russian)
+- [Specification](docs/SPEC.md) (Russian)
 
 ## License
 
