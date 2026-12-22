@@ -228,6 +228,50 @@ fn preview_from_jobs_scrolls_and_does_not_survive_a_change_of_job() {
 }
 
 #[test]
+fn preview_protects_hidden_arguments_until_escape() {
+    for key in ["d", "delete", "backspace"] {
+        let mut records = fixture_records();
+        records[0]
+            .config
+            .job
+            .program_arguments
+            .push("needle".into());
+        let original = records[0].config.clone();
+        let (app, model, effects) = test_app(records);
+        app.press("l");
+        app.press("/");
+        app.type_text("needle");
+        app.press("enter");
+        assert_eq!(model.borrow().selected_field, Some(FieldId::Argument(1)));
+        app.press("h");
+        app.press("p");
+        assert!(matches!(
+            effects.borrow_mut().pop(),
+            Some(Effect::Preview(_))
+        ));
+        model.borrow_mut().preview_finished(Ok("xml\n".repeat(60)));
+        app.press("pagedown");
+        let top = model.borrow().document_top;
+        assert!(top > 0);
+        app.press(key);
+        app.press("i");
+        app.press("enter");
+        assert_eq!(model.borrow().draft.config().unwrap(), original, "{key}");
+        assert!(!model.borrow().has_unsaved_changes());
+        assert!(effects.borrow().is_empty());
+        assert_eq!(model.borrow().document_top, top);
+        assert!(model.borrow().panel_lines().is_some());
+
+        app.press("esc");
+        assert!(model.borrow().panel_lines().is_none());
+        app.press(key);
+        let edited = model.borrow().draft.config().unwrap();
+        assert_eq!(edited.job.program_arguments, ["/usr/bin/true"], "{key}");
+        assert!(model.borrow().has_unsaved_changes());
+    }
+}
+
+#[test]
 fn field_search_keeps_each_matching_argument_and_selects_by_index() {
     let mut records = fixture_records();
     records[0].config.job.program_arguments.extend([

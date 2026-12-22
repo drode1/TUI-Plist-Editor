@@ -453,6 +453,10 @@ impl Model {
                 .to_owned();
         }
         match self.pane {
+            Pane::Fields if !matches!(self.right_panel, RightPanel::Fields) => self.t(
+                "PgUp/PgDn scroll · Esc return to fields",
+                "PgUp/PgDn прокрутка · Esc вернуться к полям",
+            ).to_owned(),
             Pane::Jobs => self.t(
                 "NORMAL  ↑/↓ select · n new · e apply · d disable · Delete remove · / search",
                 "NORMAL  ↑/↓ выбрать · n создать · e применить · d отключить · Delete удалить · / поиск",
@@ -597,7 +601,9 @@ impl Model {
             return None;
         }
         if key.matches("enter") || key.matches("i") {
-            self.right_panel = RightPanel::Fields;
+            if !matches!(self.right_panel, RightPanel::Fields) {
+                return None;
+            }
             self.pane = Pane::Fields;
             self.begin_selected_field();
             return None;
@@ -1519,6 +1525,9 @@ impl Model {
     }
 
     fn remove_selected_field(&mut self) {
+        if !matches!(self.right_panel, RightPanel::Fields) {
+            return;
+        }
         if let Some(id) = self.selected_field.clone() {
             self.draft.remove(&id);
             self.invalid_literals.remove(&id);
