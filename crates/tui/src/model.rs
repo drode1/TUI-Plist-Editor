@@ -44,7 +44,7 @@ pub(crate) enum FieldValue<'a> {
 #[derive(Clone, Debug)]
 enum SearchHit {
     Job(usize),
-    Field(FieldId),
+    Field(FieldId, String),
 }
 
 #[derive(Clone, Debug)]
@@ -338,13 +338,7 @@ impl Model {
                     .map_or_else(String::new, |record| {
                         format!("{}.yaml", safe_inline(&record.config.job.label))
                     }),
-                SearchHit::Field(id) => self
-                    .field_rows()
-                    .into_iter()
-                    .find(|row| &row.id == id)
-                    .map_or_else(String::new, |row| {
-                        format!("{}  {}", row.title, safe_inline(&row.value))
-                    }),
+                SearchHit::Field(_, value) => value.clone(),
             };
             lines.push(format!("{marker} {value}"));
         }
@@ -772,6 +766,7 @@ impl Model {
         match result {
             Ok(text) => {
                 self.problem = None;
+                self.pane = Pane::Fields;
                 self.right_panel = RightPanel::Preview(text);
                 self.document_top = 0;
             }
@@ -850,6 +845,7 @@ impl Model {
     }
 
     fn select_first_field(&mut self) {
+        self.right_panel = RightPanel::Fields;
         self.selected_field = self.draft.rows(self.lang).first().map(|row| row.id.clone());
         self.field_top = 0;
     }
@@ -1298,7 +1294,10 @@ impl Model {
                         let matches = searchable
                             && (row.title.to_lowercase().contains(&query)
                                 || row.value.to_lowercase().contains(&query));
-                        matches.then_some(SearchHit::Field(row.id))
+                        matches.then(|| {
+                            let value = format!("{}  {}", row.title, safe_inline(&row.value));
+                            SearchHit::Field(row.id, value)
+                        })
                     })
                     .collect(),
             }
@@ -1330,7 +1329,7 @@ impl Model {
             .cloned();
         match hit {
             Some(SearchHit::Job(index)) => self.select_job(index),
-            Some(SearchHit::Field(id)) => {
+            Some(SearchHit::Field(id, _)) => {
                 self.selected_field = Some(id);
                 self.keep_selected_field_visible();
             }
@@ -1666,13 +1665,15 @@ fn safe_inline(text: &str) -> Cow<'_, str> {
 }
 
 fn safe_document_line(text: &str) -> String {
-    text.chars()
-        .map(|character| match character {
-            '\t' => "\\t".to_owned(),
-            character if character.is_control() && character != '\n' => {
-                format!("\\u{{{:x}}}", character as u32)
+    let mut line = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\t' => line.push_str("\\t"),
+            ch if ch.is_control() && ch != '\n' => {
+                let _ = write!(line, "\\u{{{:x}}}", ch as u32);
             }
-            character => character.to_string(),
-        })
-        .collect()
+            ch => line.push(ch),
+        }
+    }
+    line
 }

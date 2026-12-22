@@ -208,6 +208,49 @@ fn command_heading_describes_the_executable_above_the_argument_values() {
 }
 
 #[test]
+fn preview_from_jobs_scrolls_and_does_not_survive_a_change_of_job() {
+    let (app, model, effects) = test_app(fixture_records());
+    app.press("p");
+    assert!(matches!(effects.borrow().last(), Some(Effect::Preview(_))));
+    let text = "текст\t<&>\r\u{1b}\n".repeat(60);
+    model.borrow_mut().preview_finished(Ok(text));
+    assert_eq!(model.borrow().pane, Pane::Fields);
+    assert_eq!(
+        model.borrow().panel_lines().unwrap()[2],
+        "текст\\t<&>\\u{d}\\u{1b}"
+    );
+    app.press("pagedown");
+    assert!(model.borrow().document_top > 0);
+    app.press("h");
+    app.press("down");
+    assert_eq!(model.borrow().selected_job, Some(1));
+    assert!(model.borrow().panel_lines().is_none());
+}
+
+#[test]
+fn field_search_keeps_each_matching_argument_and_selects_by_index() {
+    let mut records = fixture_records();
+    records[0].config.job.program_arguments.extend([
+        "needle one".into(),
+        "other".into(),
+        "needle two".into(),
+        "needle two".into(),
+    ]);
+    let (app, model, _) = test_app(records);
+    app.press("tab");
+    app.press("/");
+    app.type_text("NEEDLE");
+    app.press("down");
+    let lines = model.borrow().panel_lines().unwrap();
+    assert_eq!(
+        &lines[3..6],
+        ["  •  needle one", "› •  needle two", "  •  needle two"]
+    );
+    app.press("enter");
+    assert_eq!(model.borrow().selected_field, Some(FieldId::Argument(3)));
+}
+
+#[test]
 fn returning_from_field_search_keeps_a_match_below_wrapped_arguments_in_view() {
     let mut records = fixture_records();
     records[0]
