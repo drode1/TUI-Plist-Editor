@@ -173,12 +173,9 @@ def publish(repo, tag, sha, output):
 
 def main():
     try:
-        publish(
-            os.environ["GITHUB_REPOSITORY"],
-            os.environ["GITHUB_REF_NAME"],
-            os.environ["GITHUB_SHA"],
-            Path(sys.argv[1]),
-        )
+        tag = os.environ.get("RELEASE_TAG") or os.environ["GITHUB_REF_NAME"]
+        sha = os.environ.get("RELEASE_SHA") or os.environ["GITHUB_SHA"]
+        publish(os.environ["GITHUB_REPOSITORY"], tag, sha, Path(sys.argv[1]))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"GitHub release failed: {error}")
 

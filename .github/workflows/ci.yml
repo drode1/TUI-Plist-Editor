@@ -117,6 +117,6 @@ jobs:
       - name: Publish the verified release
         env:
           GH_TOKEN: ${{ github.token }}
-          GITHUB_REF_NAME: ${{ needs.verify.outputs.release_tag }}
-          GITHUB_SHA: ${{ needs.verify.outputs.release_sha }}
+          RELEASE_TAG: ${{ needs.verify.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.verify.outputs.release_sha }}
         run: python3 -B workflow/scripts/publish_github.py package
