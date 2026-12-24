@@ -1,5 +1,5 @@
 name: CI
-run-name: CI / ${{ github.event_name }} / ${{ github.ref_name }}
+run-name: CI / ${{ github.event_name }} / ${{ github.event.inputs.tag || github.ref_name }}
 
 on:
   pull_request:
@@ -8,6 +8,11 @@ on:
   # Forgejo release commits contain [skip ci], which suppresses push workflows.
   create:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable tag vX.Y.Z to publish from main using the current script
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -22,29 +27,48 @@ defaults:
 
 env:
   CARGO_HOME: ${{ github.workspace }}/target/cargo-home
-  RUSTUP_TOOLCHAIN: "1.100.1"
+  RUSTUP_TOOLCHAIN: '1.100.1'
 
 jobs:
   verify:
     if: >-
-      github.server_url == 'https://github.com' &&
-      (github.event_name != 'create' ||
+      github.server_url == 'https://github.com' && (github.event_name != 'create' ||
        (github.event.ref_type == 'tag' && startsWith(github.ref_name, 'v')))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       stable_tag: ${{ steps.tag.outputs.stable_tag }}
+      release_tag: ${{ steps.tag.outputs.release_tag }}
+      release_sha: ${{ steps.tag.outputs.release_sha }}
     steps:
+      - name: Resolve checkout ref
+        id: ref
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_TAG" ]]; then
+            number='(0|[1-9][0-9]*)'
+            [[ "$INPUT_TAG" =~ ^v$number\.$number\.$number$ ]]
+            echo "ref=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+            echo "package=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "package=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "package=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ steps.ref.outputs.ref }}
           persist-credentials: false
       - name: Set up Rust
-        if: github.ref_type != 'tag'
+        if: steps.ref.outputs.package != 'true'
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-darwin
       - name: Test and build
-        if: github.ref_type != 'tag'
+        if: steps.ref.outputs.package != 'true'
         run: |
           cargo test --locked -p plist-editor-core
           python3 -B scripts/version.py check
@@ -52,21 +76,29 @@ jobs:
           python3 -B scripts/release.py build "v$(< VERSION)" "$RUNNER_TEMP/check"
       - name: Verify stable release tag
         id: tag
-        if: github.ref_type == 'tag'
+        if: steps.ref.outputs.package == 'true'
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TAG" ]]; then
+            tag="$INPUT_TAG"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
           number='(0|[1-9][0-9]*)'
-          [[ $GITHUB_REF_NAME =~ ^v$number\.$number\.$number$ ]]
-          [[ $GITHUB_REF_NAME == "v$(< VERSION)" ]]
+          [[ $tag =~ ^v$number\.$number\.$number$ ]]
+          [[ $tag == "v$(< VERSION)" ]]
           parents=$(git cat-file -p HEAD | awk '/^$/{exit} $1 == "parent" {print $2}')
           [[ $parents =~ ^[0-9a-f]{40}$ && $parents == "$(< SOURCE)" ]]
           echo 'stable_tag=true' >> "$GITHUB_OUTPUT"
+          echo "release_tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   release:
     needs: verify
     if: >-
-      github.server_url == 'https://github.com' &&
-      needs.verify.outputs.stable_tag == 'true' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'create')
+      github.server_url == 'https://github.com' && needs.verify.outputs.stable_tag == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'create')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -75,8 +107,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          path: workflow
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.release_sha }}
+          path: package
           persist-credentials: false
       - name: Publish the verified release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/publish_github.py .
+          GITHUB_REF_NAME: ${{ needs.verify.outputs.release_tag }}
+          GITHUB_SHA: ${{ needs.verify.outputs.release_sha }}
+        run: python3 -B workflow/scripts/publish_github.py package
