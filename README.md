@@ -15,12 +15,14 @@ Use this terminal editor to check a macOS `launchd` job before installing it. Ed
 
 ## Install
 
-Requires an Apple Silicon Mac with macOS 13 or newer. Add the [Homebrew tap](https://git.eremezov.ru/e.remezov/homebrew-taps) once (SSH access required):
+Requires an Apple Silicon Mac with macOS 13 or newer. Install Rust 1.100.1 and Xcode Command Line Tools, then build from the [public repository](https://github.com/drode1/TUI-Plist-Editor):
 
 ```sh
-brew tap eremezov/taps ssh://git@git.eremezov.ru/e.remezov/homebrew-taps.git
-brew install eremezov/taps/tui-plist-editor
-tui-plist-editor
+git clone https://github.com/drode1/TUI-Plist-Editor.git
+cd TUI-Plist-Editor
+export CARGO_HOME="$PWD/target/cargo-home"
+export OPENTUI_LIB_DIR="$(python3 -B scripts/fetch-opentui.py aarch64-apple-darwin)"
+cargo run --locked -p plist-editor-tui
 ```
 
 Run the editor without `sudo`. Operations on global agents and daemons ask for authentication when necessary.
@@ -46,7 +48,7 @@ cargo run --locked -p plist-editor-tui
 
 ## Releases and documentation
 
-The editor uses the [OpenTUI Rust bindings](https://opentui.com/docs/bindings/rust/). [GitHub Releases](https://github.com/drode1/TUI-Plist-Editor/releases) hosts release archives and SHA-256 checksums.
+The editor uses the [OpenTUI Rust bindings](https://opentui.com/docs/bindings/rust/). Source is in the [public GitHub repository](https://github.com/drode1/TUI-Plist-Editor). Release tags from `v0.1.1` onward contain the macOS archive and `SHA256SUMS`.
 
 - [Editor keys and workflows](docs/tui.md) (Russian)
 - [YAML format and schedules](docs/configuration.md) (Russian)

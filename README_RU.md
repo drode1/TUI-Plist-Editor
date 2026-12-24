@@ -15,12 +15,14 @@
 
 ## Установка
 
-Нужен Mac с Apple Silicon и macOS 13 или новее. Подключите [Homebrew tap](https://git.eremezov.ru/e.remezov/homebrew-taps) один раз. Для этого нужен SSH-доступ:
+Нужен Mac с Apple Silicon и macOS 13 или новее. Установите Rust 1.100.1 и Xcode Command Line Tools, затем соберите редактор из [публичного репозитория](https://github.com/drode1/TUI-Plist-Editor):
 
 ```sh
-brew tap eremezov/taps ssh://git@git.eremezov.ru/e.remezov/homebrew-taps.git
-brew install eremezov/taps/tui-plist-editor
-tui-plist-editor
+git clone https://github.com/drode1/TUI-Plist-Editor.git
+cd TUI-Plist-Editor
+export CARGO_HOME="$PWD/target/cargo-home"
+export OPENTUI_LIB_DIR="$(python3 -B scripts/fetch-opentui.py aarch64-apple-darwin)"
+cargo run --locked -p plist-editor-tui
 ```
 
 Запускайте редактор без `sudo`. Операции с глобальными агентами и демонами запрашивают аутентификацию, когда она нужна.
@@ -46,7 +48,7 @@ cargo run --locked -p plist-editor-tui
 
 ## Релизы и документация
 
-Редактор использует [Rust bindings OpenTUI](https://opentui.com/docs/bindings/rust/). На [GitHub Releases](https://github.com/drode1/TUI-Plist-Editor/releases) доступны архивы и контрольные суммы SHA-256.
+Редактор использует [Rust bindings OpenTUI](https://opentui.com/docs/bindings/rust/). Исходники лежат в [публичном репозитории GitHub](https://github.com/drode1/TUI-Plist-Editor). В релизных тегах начиная с `v0.1.1` есть архив для macOS и `SHA256SUMS`.
 
 - [Клавиши и сценарии редактора](docs/tui.md)
 - [Формат YAML и расписание](docs/configuration.md)

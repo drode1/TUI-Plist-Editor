@@ -38,12 +38,7 @@ GitHub не назначает версии и не создаёт релизн�
 
 ## Homebrew
 
-Установка через [репозиторий tap](https://git.eremezov.ru/e.remezov/homebrew-taps):
-
-```sh
-brew tap eremezov/taps ssh://git@git.eremezov.ru/e.remezov/homebrew-taps.git
-brew install eremezov/taps/tui-plist-editor
-```
+Публичного Homebrew tap для установки сейчас нет. Соберите редактор из исходников [публичного репозитория](https://github.com/drode1/TUI-Plist-Editor), как описано в [README](../README_RU.md).
 
 Workflow `Autobump tui-plist-editor` запускается в tap по расписанию или вручную. Он пропускает пакеты с активной веткой `release-staging`, проверяет источник и SHA-256 архива и обновляет формулу. Для чтения используется существующий SSH-доступ, а для записи в tap - его встроенный токен Actions. Редактор ничего не записывает в tap.
 
